@@ -5,212 +5,353 @@ struct SettingsWindowView: View {
     @ObservedObject var vm: MiniSkydiveViewModel
 
     enum SectionTab: String, CaseIterable, Identifiable {
-        case api = "API & Model"
-        case general = "General"
-        case permissions = "Permissions"
-        case shortcuts = "Shortcuts"
+        case api = "模型设置"
+        case general = "通用"
+        case permissions = "权限"
+        case shortcuts = "快捷键"
 
         var id: String { rawValue }
         var icon: (String, Color) {
             switch self {
-            case .api: return ("key.horizontal.fill", MSDesign.sky)
-            case .general: return ("gearshape.fill", .gray)
-            case .permissions: return ("lock.fill", MSDesign.emerald)
-            case .shortcuts: return ("command", .gray)
+            case .api: return ("key.horizontal.fill", MSDesign.primary)
+            case .general: return ("gearshape.fill", MSDesign.secondary)
+            case .permissions: return ("lock.shield.fill", MSDesign.emerald)
+            case .shortcuts: return ("command", MSDesign.tertiary)
+            }
+        }
+        var subtitle: String {
+            switch self {
+            case .api: return "视觉与语音"
+            case .general: return "基础偏好"
+            case .permissions: return "系统授权"
+            case .shortcuts: return "常用操作"
             }
         }
     }
 
-    @State private var selectedTab: SectionTab? = .api
+    @State private var selectedTab: SectionTab = .api
+    @State private var hoveredTab: SectionTab?
 
     var body: some View {
-        NavigationSplitView {
-            List(SectionTab.allCases, selection: $selectedTab) { tab in
-                Label {
-                    Text(tab.rawValue).font(.system(size: 13))
-                } icon: {
-                    Image(systemName: tab.icon.0)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 20, height: 20)
-                        .background(RoundedRectangle(cornerRadius: 5).fill(tab.icon.1.opacity(0.85)))
-                }
-                .tag(tab)
-            }
-            .navigationSplitViewColumnWidth(170)
-        } detail: {
+        HStack(spacing: 0) {
+            sidebar
+            Rectangle()
+                .fill(MSDesign.outlineVariant.opacity(0.45))
+                .frame(width: 1)
             Group {
-                switch selectedTab ?? .api {
+                switch selectedTab {
                 case .api: apiTab
                 case .general: generalTab
                 case .permissions: permissionsTab
                 case .shortcuts: shortcutsTab
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .formStyle(.grouped)
             .toggleStyle(IndigoSwitchStyle())
+            .scrollContentBackground(.hidden)
+            .background(MSDesign.surface)
         }
-        .tint(MSDesign.indigo)
-        .frame(width: 680, height: 500)
+        .tint(MSDesign.primary)
+        .frame(width: 720, height: 540)
         .onAppear {
             vm.refreshPermissions()
-            Task { await vm.syncConfigFromBackend() }
+            vm.refreshSavedSettings()
         }
     }
 
-    private var apiTab: some View {
-        Form {
-            Section("Vision Reasoning LLM (OpenAI-Compatible)") {
-                TextField("API Base URL", text: $vm.llmBaseURL)
-                    .font(.system(.body, design: .monospaced))
-                TextField("Vision Model", text: $vm.llmModel)
-                    .font(.system(.body, design: .monospaced))
-                HStack {
-                    SecureField(
-                        vm.hasSavedLLMToken ? "Saved in Keychain (paste to replace)" : "Vision LLM API Key (sk-...)",
-                        text: $vm.llmTokenInput
-                    )
-                    .font(.system(.body, design: .monospaced))
-                    if vm.hasSavedLLMToken {
-                        Button("Clear") { vm.applyConfig(clearLLMToken: true) }
-                    }
+    // MARK: - Sidebar
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("设置")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(MSDesign.onSurfaceVariant)
+                .padding(.horizontal, 24)
+                .padding(.top, 20)
+                .padding(.bottom, 12)
+
+            VStack(spacing: 8) {
+                ForEach(SectionTab.allCases) { tab in
+                    sidebarRow(tab)
                 }
             }
+            .padding(.horizontal, 12)
 
-            Section("Speech Recognition (ASR)") {
-                Picker("ASR Engine", selection: $vm.asrMode) {
-                    Text("Built-in Local (SenseVoice-Small int8)").tag("local")
-                    Text("Remote OpenAI-Compatible API").tag("http")
+            Spacer(minLength: 0)
+        }
+        .frame(width: 208)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(MSDesign.surfaceContainerLow)
+    }
+
+    private func sidebarRow(_ tab: SectionTab) -> some View {
+        let selected = selectedTab == tab
+        let hovered = hoveredTab == tab
+        return Button {
+            selectedTab = tab
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: tab.icon.0)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 30, height: 30)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(tab.icon.1)
+                    )
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(tab.rawValue)
+                        .font(.system(size: 13.5, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? MSDesign.primary : MSDesign.onSurface)
+                    Text(tab.subtitle)
+                        .font(.system(size: 10.5, weight: .regular))
+                        .foregroundStyle(MSDesign.onSurfaceVariant.opacity(selected ? 0.95 : 0.78))
                 }
-                .pickerStyle(.segmented)
 
-                if vm.asrMode == "local" {
-                    Text("Runs SenseVoice-Small int8 locally on Apple Silicon / CPU (~20 ms partial streaming, zero API key required).")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                } else {
-                    TextField("ASR Endpoint", text: $vm.asrEndpoint)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 11)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(
+                        selected
+                            ? MSDesign.primaryContainer.opacity(0.62)
+                            : (hovered ? MSDesign.surfaceContainerHigh.opacity(0.75) : Color.clear)
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .animation(.easeOut(duration: 0.15), value: selected)
+            .animation(.easeOut(duration: 0.12), value: hovered)
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            if inside {
+                hoveredTab = tab
+            } else if hoveredTab == tab {
+                hoveredTab = nil
+            }
+        }
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+
+    // MARK: - API & Model
+
+    private var apiTab: some View {
+        VStack(spacing: 0) {
+            Form {
+                Section {
+                    TextField("接口地址", text: $vm.llmBaseURL, prompt: Text("https://api.example.com/v1"))
                         .font(.system(.body, design: .monospaced))
-                    TextField("ASR Model", text: $vm.asrModel)
+                    TextField("模型名称", text: $vm.llmModel, prompt: Text("your-vision-model"))
                         .font(.system(.body, design: .monospaced))
                     HStack {
                         SecureField(
-                            vm.hasSavedASRToken ? "Saved in Keychain (paste to replace)" : "Independent ASR API Key",
-                            text: $vm.asrTokenInput
+                            vm.hasSavedLLMToken ? "已保存（粘贴新密钥可替换）" : "API 密钥（sk-...）",
+                            text: $vm.llmTokenInput
                         )
                         .font(.system(.body, design: .monospaced))
-                        if vm.hasSavedASRToken {
-                            Button("Clear") { vm.applyConfig(clearASRToken: true) }
+                        if vm.hasSavedLLMToken {
+                            Button("删除密钥") { vm.applyConfig(clearLLMToken: true) }
+                                .buttonStyle(MSTextButtonStyle(color: MSDesign.rose))
                         }
+                    }
+                } header: {
+                    Text("视觉模型")
+                } footer: {
+                    MSHintBanner(text: "用于看懂屏幕内容并帮你操作。密钥只保存在本机。")
+                }
+
+                Section {
+                    Picker("识别方式", selection: $vm.asrMode) {
+                        Text("系统自带（推荐）").tag("apple")
+                        Text("在线识别服务").tag("http")
+                    }
+                    .pickerStyle(.segmented)
+
+                    if vm.asrMode != "apple" {
+                        TextField("接口地址", text: $vm.asrEndpoint, prompt: Text("https://api.siliconflow.cn/v1/audio/transcriptions"))
+                            .font(.system(.body, design: .monospaced))
+                        TextField("模型名称", text: $vm.asrModel, prompt: Text("FunAudioLLM/SenseVoiceSmall"))
+                            .font(.system(.body, design: .monospaced))
+                        HStack {
+                            SecureField(
+                                vm.hasSavedASRToken ? "已保存（粘贴新密钥可替换）" : "API 密钥",
+                                text: $vm.asrTokenInput
+                            )
+                            .font(.system(.body, design: .monospaced))
+                            if vm.hasSavedASRToken {
+                                Button("删除密钥") { vm.applyConfig(clearASRToken: true) }
+                                    .buttonStyle(MSTextButtonStyle(color: MSDesign.rose))
+                            }
+                        }
+                    }
+                } header: {
+                    Text("语音识别")
+                } footer: {
+                    if vm.asrMode == "apple" {
+                        MSHintBanner(
+                            text: "使用 Mac 自带的语音识别，无需额外配置。首次使用时请允许「语音识别」权限。",
+                            icon: "waveform.circle.fill",
+                            tint: MSDesign.emerald
+                        )
+                    } else {
+                        MSHintBanner(text: "使用在线识别时，语音会发送到该服务进行转写。")
                     }
                 }
             }
 
-            Section {
-                HStack {
-                    if let banner = vm.configBanner {
-                        Text(banner)
-                            .foregroundStyle(banner.hasPrefix("Saved") ? .green : .red)
-                    }
-                    Spacer()
-                    Button(vm.isSavingConfig ? "Applying…" : "Save & Apply") {
-                        vm.applyConfig()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(vm.isSavingConfig)
+            actionFooter {
+                if let banner = vm.configBanner {
+                    Label(
+                        banner,
+                        systemImage: banner.hasPrefix("已保存") ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+                    )
+                    .foregroundStyle(banner.hasPrefix("已保存") ? MSDesign.emerald : MSDesign.rose)
                 }
+                Spacer(minLength: 8)
+                Button(vm.isSavingConfig ? "正在保存…" : "保存") {
+                    vm.applyConfig()
+                }
+                .buttonStyle(MSPrimaryButtonStyle())
+                .disabled(vm.isSavingConfig)
             }
         }
     }
+
+    // MARK: - General
 
     private var generalTab: some View {
         Form {
-            Section("Runtime Connection") {
-                TextField("Backend WebSocket URL", text: $vm.brainWSURL)
-                    .font(.system(.body, design: .monospaced))
-                HStack {
-                    Text("Status: \(vm.connection.rawValue.capitalized)")
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Reconnect") { vm.bootAndConnect() }
-                }
-            }
-
-            Section("Behavior") {
-                Toggle("Allow desktop control (Drive mode)", isOn: $vm.driveMode)
-                Toggle("Route short replies & transcripts to bottom captions", isOn: $vm.routeRepliesToCaptions)
-                Toggle("Let model see MiniSkydive's own windows", isOn: $vm.letModelSeeOwnWindow)
+            Section {
+                Toggle("允许 MiniSkydive 操作电脑", isOn: $vm.driveMode)
+                Toggle("在屏幕底部显示回复字幕", isOn: $vm.routeRepliesToCaptions)
+            } header: {
+                Text("使用方式")
+            } footer: {
+                MSHintBanner(text: "关闭「允许 MiniSkydive 操作电脑」后，它只回答问题，不会帮你点击或输入。")
             }
         }
     }
 
-    private var permissionsTab: some View {
-        Form {
-            Section("macOS Privacy & Security") {
-                permissionRow(
-                    title: "Screen Recording",
-                    detail: "Required for live vision context and proactive screen watch.",
-                    granted: vm.hasScreenPermission,
-                    action: { vm.requestScreenPermission() }
-                )
-                permissionRow(
-                    title: "Accessibility",
-                    detail: "Required to click, type, scroll, and execute shortcuts on macOS.",
-                    granted: vm.hasAccessibilityPermission,
-                    action: { vm.requestAccessibilityPermission() }
-                )
-                permissionRow(
-                    title: "Microphone",
-                    detail: "Required for 7×24 real-time streaming voice input.",
-                    granted: vm.hasMicPermission,
-                    action: { vm.requestMicPermission() }
-                )
-            }
+    // MARK: - Permissions
 
-            Section {
-                Button("Refresh Permission Status") {
-                    vm.refreshPermissions()
+    private var permissionsTab: some View {
+        VStack(spacing: 0) {
+            Form {
+                Section {
+                    permissionRow(
+                        title: "屏幕录制",
+                        detail: "看到当前屏幕，才能看懂界面并帮你操作。",
+                        granted: vm.hasScreenPermission,
+                        action: { vm.requestScreenPermission() }
+                    )
+                    permissionRow(
+                        title: "辅助功能",
+                        detail: "帮你点击、输入和滚动页面。",
+                        granted: vm.hasAccessibilityPermission,
+                        action: { vm.requestAccessibilityPermission() }
+                    )
+                    permissionRow(
+                        title: "麦克风",
+                        detail: "听你说话，接收语音指令。",
+                        granted: vm.hasMicPermission,
+                        action: { vm.requestMicPermission() }
+                    )
+                    permissionRow(
+                        title: "语音识别",
+                        detail: "把你说的话转成文字。",
+                        granted: vm.hasSpeechPermission,
+                        action: { vm.requestSpeechPermission() }
+                    )
+                } header: {
+                    Text("需要开启的系统权限")
+                } footer: {
+                    MSHintBanner(
+                        text: "授权后回到这里点「刷新授权状态」。如果没有弹出授权提示，请到「系统设置 → 隐私与安全性」中手动开启。",
+                        icon: "lock.shield.fill",
+                        tint: MSDesign.emerald
+                    )
                 }
             }
+
+            actionFooter {
+                Spacer(minLength: 8)
+                Button("刷新授权状态") {
+                    vm.refreshPermissions()
+                }
+                .buttonStyle(MSSecondaryButtonStyle())
+            }
         }
+    }
+
+    /// Shared bottom-right action area placed outside the grouped Form card.
+    private func actionFooter<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 10, content: content)
+            .padding(.horizontal, 20)
+            .padding(.top, 4)
+            .padding(.bottom, 16)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .background(MSDesign.surface)
     }
 
     private func permissionRow(title: String, detail: String, granted: Bool, action: @escaping () -> Void) -> some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.headline)
-                Text(detail).font(.caption).foregroundStyle(.secondary)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(MSDesign.onSurfaceVariant)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
             if granted {
-                Label("Granted", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
+                Label("已授权", systemImage: "checkmark.circle.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(MSDesign.emerald)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(MSDesign.emerald.opacity(0.12)))
             } else {
-                Button("Grant…", action: action)
-                    .buttonStyle(.borderedProminent)
+                Button("去开启", action: action)
+                    .buttonStyle(MSPrimaryButtonStyle())
             }
         }
     }
 
+    // MARK: - Shortcuts
+
     private var shortcutsTab: some View {
         Form {
-            Section("Global Shortcuts") {
-                shortcutRow("⌃Space", "Mute / resume 7×24 live voice listening")
-                shortcutRow("⌥Space", "Show or hide the Floating Companion Bar")
-                shortcutRow("⌥D", "Toggle interactive Metal screen drawing mode")
-                shortcutRow("Esc", "Clear screen ink / stop the current task")
-                shortcutRow("Esc × 2", "Pause 7×24 voice & screen watch immediately")
+            Section("快捷键") {
+                shortcutRow("⌃Space", "暂停 / 恢复语音监听")
+                shortcutRow("⌥Space", "显示 / 隐藏悬浮栏")
+                shortcutRow("⌥D", "开启 / 退出屏幕绘画")
+                shortcutRow("Esc", "清除涂鸦 / 停止当前任务")
+                shortcutRow("Esc × 2", "立即暂停监听")
             }
         }
     }
 
     private func shortcutRow(_ keys: String, _ desc: String) -> some View {
-        HStack {
+        HStack(spacing: 12) {
             Text(keys)
                 .font(.system(.body, design: .monospaced).weight(.semibold))
-                .frame(width: 90, alignment: .leading)
+                .foregroundStyle(MSDesign.onPrimaryContainer)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .frame(minWidth: 88, alignment: .center)
+                .background(
+                    RoundedRectangle(cornerRadius: MSDesign.cornerSmall, style: .continuous)
+                        .fill(MSDesign.primaryContainer.opacity(0.85))
+                )
             Text(desc)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(MSDesign.onSurface)
+            Spacer()
         }
     }
 }

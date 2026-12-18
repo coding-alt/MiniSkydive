@@ -40,7 +40,7 @@ public final class MicCaptureEngine {
         switch status {
         case .denied, .restricted:
             lock.unlock()
-            onError?("Microphone permission denied — enable MiniSkydive in System Settings → Privacy & Security → Microphone")
+            onError?("还没有麦克风权限，请到「系统设置 → 隐私与安全性 → 麦克风」中开启。")
             return
         case .notDetermined:
             if isRequestingPermission {
@@ -57,7 +57,7 @@ public final class MicCaptureEngine {
                 if granted {
                     DispatchQueue.main.async { self.start() }
                 } else {
-                    self.onError?("Microphone permission denied — enable MiniSkydive in System Settings → Privacy & Security → Microphone")
+                    self.onError?("还没有麦克风权限，请到「系统设置 → 隐私与安全性 → 麦克风」中开启。")
                 }
             }
             return
@@ -80,7 +80,7 @@ public final class MicCaptureEngine {
                 voiceProcessingActive = true
             } catch {
                 voiceProcessingActive = false
-                NSLog("MiniSkydive: VoiceProcessing AEC unavailable (%@); using raw mic", error.localizedDescription)
+                NSLog("MiniSkydive：语音处理回声消除不可用（%@），将使用原始麦克风输入", error.localizedDescription)
             }
         }
 
@@ -104,7 +104,7 @@ public final class MicCaptureEngine {
         } catch {
             inputNode.removeTap(onBus: 0)
             lock.unlock()
-            onError?("Microphone engine failed to start: \(error.localizedDescription)")
+            onError?("麦克风暂时不可用，请检查系统设置中的麦克风权限。")
         }
     }
 

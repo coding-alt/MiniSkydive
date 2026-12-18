@@ -200,7 +200,7 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             let mainId = CGMainDisplayID()
             guard let display = content.displays.first(where: { $0.displayID == mainId }) ?? content.displays.first else {
-                onError?("No active display available for capture")
+                onError?("没有找到可用的屏幕。")
                 return
             }
             activeDisplayId = display.displayID
@@ -234,7 +234,7 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
             self.currentFilter = filter
             self.currentConfiguration = cfg
         } catch {
-            onError?("Screen capture start failed: \(error.localizedDescription)")
+            onError?("无法查看屏幕，请确认已开启屏幕录制权限。")
         }
     }
 
@@ -264,7 +264,7 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
         do {
             image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
         } catch {
-            onError?("On-demand screen capture failed: \(error.localizedDescription)")
+            onError?("屏幕截图失败，请稍后重试。")
             return nil
         }
         let w = image.width
@@ -343,7 +343,7 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
     }
 
     public func stream(_ stream: SCStream, didStopWithError error: Error) {
-        onError?("Screen capture stopped: \(error.localizedDescription)")
+        onError?("屏幕查看已停止。")
     }
 
     private static func encodeJPEG(_ image: CGImage, quality: CGFloat) -> Data? {

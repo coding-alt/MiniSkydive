@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build a distributable macOS .dmg installer for MiniSkydive (app + embedded backend + Applications link).
+# Build a distributable macOS .dmg installer for MiniSkydive (native Swift app + Applications link).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -13,12 +13,12 @@ OUT_DIR="$ROOT/dist"
 DMG_NAME="${SKYDIVE_DMG_NAME:-MiniSkydive-macOS-${ARCH}.dmg}"
 DMG_PATH="$OUT_DIR/$DMG_NAME"
 
-# Only use an explicit Apple Developer ID if provided via SKYDIVE_SIGN_ID;
-# otherwise use universal Apple Silicon ad-hoc signing (`-`) so the DMG runs on ANY user's Mac
-# (never embed a machine-local self-signed dev certificate into a public DMG).
+# bundle.sh 会自动优先使用本机固定证书（如 "Skydive-Agent Dev"），
+# 这样本机反复重新打包安装时 macOS 会把它当成同一个应用，不会重复申请权限。
+# 如需强制使用指定证书，可通过 SKYDIVE_SIGN_ID 传入；对外分发请使用 Developer ID。
 SIGN_ID="${SKYDIVE_SIGN_ID:-}"
 
-echo "==> Step 1/4: Building Release app bundle"
+echo "==> 步骤 1/4：构建 Release 应用包"
 "$SCRIPT_DIR/bundle.sh"
 
 mkdir -p "$OUT_DIR"
@@ -28,149 +28,40 @@ trap 'rm -rf "$STAGE"' EXIT
 DMG_ROOT="$STAGE/dmg"
 mkdir -p "$DMG_ROOT"
 
-echo "==> Step 2/4: Staging $APP_NAME with embedded Python backend"
+echo "==> 步骤 2/4：组装 ${APP_NAME}（纯原生 Swift，无 Python 后端）"
 DEST_APP="$DMG_ROOT/$APP_NAME"
 cp -R "$APP_DIR/build/MiniSkydive.app" "$DEST_APP"
 
-BACKEND_DIR="$DEST_APP/Contents/Resources/backend"
-mkdir -p "$BACKEND_DIR" "$BACKEND_DIR/models"
-cp "$ROOT/pyproject.toml" "$BACKEND_DIR/pyproject.toml"
-cp "$ROOT/config.toml" "$BACKEND_DIR/config.toml"
-rsync -a --exclude '__pycache__' --exclude '*.pyc' --exclude '*.pyo' --exclude '*.egg-info' --exclude '.DS_Store' \
-  "$ROOT/src" "$BACKEND_DIR/"
+# 清除旧版本可能遗留的 Python 后端目录（防御性校验）
+rm -rf "$DEST_APP/Contents/Resources/backend"
+if [ -e "$DEST_APP/Contents/Resources/backend" ]; then echo "[错误] 仍存在旧版后端目录" >&2; exit 1; fi
 
-# Bundle lightweight Silero VAD ONNX (~1.8 MB) directly so local VAD works offline out of the box
-if [ -x "$ROOT/.venv/bin/python" ]; then
-  SILERO_ONNX="$("$ROOT/.venv/bin/python" -c 'from skydive_agent.audio.vad import _locate_silero_onnx; print(_locate_silero_onnx())' 2>/dev/null || true)"
-  if [ -n "$SILERO_ONNX" ] && [ -f "$SILERO_ONNX" ]; then
-    cp "$SILERO_ONNX" "$BACKEND_DIR/models/silero_vad.onnx"
-  fi
-fi
-
-cat > "$BACKEND_DIR/setup_runtime.sh" <<'SETUP'
-#!/bin/bash
-# First-launch bootstrap for standalone MiniSkydive.app installed from DMG.
-set -euo pipefail
-BACKEND_DIR="$(cd "$(dirname "$0")" && pwd)"
-SUPPORT_DIR="${1:-$HOME/Library/Application Support/Skydive-Agent}"
-VENV_DIR="$SUPPORT_DIR/venv"
-READY_STAMP="$VENV_DIR/.miniskydive_ready"
-
-mkdir -p "$SUPPORT_DIR" "$SUPPORT_DIR/models"
-if [ -f "$BACKEND_DIR/models/silero_vad.onnx" ] && [ ! -f "$SUPPORT_DIR/models/silero_vad.onnx" ]; then
-  cp "$BACKEND_DIR/models/silero_vad.onnx" "$SUPPORT_DIR/models/silero_vad.onnx"
-fi
-
-verify_venv() {
-  [ -x "$VENV_DIR/bin/python" ] && "$VENV_DIR/bin/python" -c "
-import skydive_agent, sherpa_onnx, onnxruntime, Quartz
-from skydive_agent.audio.vad import _locate_silero_onnx
-assert _locate_silero_onnx().is_file()
-" >/dev/null 2>&1
-}
-
-if [ -f "$READY_STAMP" ] && verify_venv; then
-  exit 0
-fi
-
-# Stage read-only bundle backend into a writable temp dir so pip/uv never writes inside .app
-TMP_BUILD="$(mktemp -d "${TMPDIR:-/tmp}/skydive-pkg.XXXXXXXX")"
-trap 'rm -rf "$TMP_BUILD"' EXIT
-cp -R "$BACKEND_DIR/pyproject.toml" "$BACKEND_DIR/src" "$TMP_BUILD/"
-
-export PATH="/opt/homebrew/bin:/usr/local/bin:/Library/Frameworks/Python.framework/Versions/3.13/bin:/Library/Frameworks/Python.framework/Versions/3.12/bin:/Library/Frameworks/Python.framework/Versions/3.11/bin:$HOME/miniconda3/bin:$HOME/anaconda3/bin:/opt/anaconda3/bin:$HOME/miniforge3/bin:$HOME/.pyenv/shims:$SUPPORT_DIR/bin:$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
-
-find_python311() {
-  for cand in python3.12 python3.13 python3.11 python3; do
-    while IFS= read -r bin; do
-      [ -x "$bin" ] || continue
-      if "$bin" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
-        echo "$bin"
-        return 0
-      fi
-    done < <(which -a "$cand" 2>/dev/null || true)
-  done
-  return 1
-}
-
-echo "[MiniSkydive] Bootstrapping local Python runtime into $VENV_DIR ..."
-PYPI_FALLBACK="https://pypi.tuna.tsinghua.edu.cn/simple"
-
-if ! command -v uv >/dev/null 2>&1 && ! find_python311 >/dev/null 2>&1; then
-  echo "[MiniSkydive] No Python 3.11+ or uv found on system; installing local uv into $SUPPORT_DIR/bin ..."
-  mkdir -p "$SUPPORT_DIR/bin"
-  UV_INSTALL_DIR="$SUPPORT_DIR/bin" UV_NO_MODIFY_PATH=1 sh -c "$(curl -fsSL https://astral.sh/uv/install.sh)"
-fi
-
-if command -v uv >/dev/null 2>&1; then
-  rm -rf "$VENV_DIR"
-  uv venv --python 3.12 "$VENV_DIR" || uv venv "$VENV_DIR"
-  uv pip install --python "$VENV_DIR/bin/python" "$TMP_BUILD" \
-    || uv pip install --python "$VENV_DIR/bin/python" --index-url "$PYPI_FALLBACK" "$TMP_BUILD"
-  if [ ! -f "$SUPPORT_DIR/models/silero_vad.onnx" ]; then
-    uv pip install --python "$VENV_DIR/bin/python" --no-deps silero-vad \
-      || uv pip install --python "$VENV_DIR/bin/python" --index-url "$PYPI_FALLBACK" --no-deps silero-vad || true
-  fi
-else
-  PY_BIN="$(find_python311 || true)"
-  if [ -z "$PY_BIN" ]; then
-    echo "[MiniSkydive] ERROR: Python 3.11+ or uv is required on first launch." >&2
-    exit 1
-  fi
-  rm -rf "$VENV_DIR"
-  "$PY_BIN" -m venv "$VENV_DIR"
-  "$VENV_DIR/bin/pip" install --upgrade pip \
-    || "$VENV_DIR/bin/pip" install -i "$PYPI_FALLBACK" --upgrade pip
-  "$VENV_DIR/bin/pip" install "$TMP_BUILD" \
-    || "$VENV_DIR/bin/pip" install -i "$PYPI_FALLBACK" "$TMP_BUILD"
-  if [ ! -f "$SUPPORT_DIR/models/silero_vad.onnx" ]; then
-    "$VENV_DIR/bin/pip" install --no-deps silero-vad \
-      || "$VENV_DIR/bin/pip" install -i "$PYPI_FALLBACK" --no-deps silero-vad || true
-  fi
-fi
-
-if verify_venv; then
-  date -u +"%Y-%m-%dT%H:%M:%SZ" > "$READY_STAMP"
-  echo "[MiniSkydive] Runtime ready."
-else
-  echo "[MiniSkydive] ERROR: Runtime verification failed after install." >&2
-  exit 1
-fi
-SETUP
-chmod +x "$BACKEND_DIR/setup_runtime.sh"
-
-# Re-sign the staged .app cleanly after adding Contents/Resources/backend
-if [ -n "$SIGN_ID" ]; then
-  codesign --force --deep --options runtime --timestamp --entitlements "$APP_DIR/Resources/MiniSkydive.entitlements" --sign "$SIGN_ID" "$DEST_APP"
-else
-  codesign --force --deep --entitlements "$APP_DIR/Resources/MiniSkydive.entitlements" --sign - "$DEST_APP"
-fi
 codesign --verify --strict "$DEST_APP"
 plutil -lint "$DEST_APP/Contents/Info.plist" >/dev/null
 
 # Standard macOS DMG layout: App + Applications symlink + Quick Start note
 ln -s /Applications "$DMG_ROOT/Applications"
 
-cat > "$DMG_ROOT/Quick Start.txt" <<'TXT'
-MiniSkydive — You Speak, I Act (macOS 14+)
-===========================================
+cat > "$DMG_ROOT/快速上手.txt" <<'TXT'
+MiniSkydive — 你说，我来操作（macOS 14 及以上）
+================================================
 
-1. Drag "MiniSkydive.app" into "Applications".
-2. Launch MiniSkydive from Applications (first launch automatically prepares
-   the local Python runtime inside ~/Library/Application Support/Skydive-Agent).
-3. Grant macOS permissions when prompted:
-   - Screen Recording
-   - Accessibility
-   - Microphone
-4. Click the Key icon on the Floating Bar (or open Settings -> API & Model)
-   to configure your Vision Reasoning LLM API Key and ASR API Key independently.
+1. 把「MiniSkydive.app」拖进「Applications（应用程序）」。
+2. 从「应用程序」打开 MiniSkydive。
+3. 按屏幕提示开启需要的权限：
+   - 屏幕录制：看到当前屏幕，才能看懂界面并帮你操作。
+   - 辅助功能：帮你点击、输入和滚动页面。
+   - 麦克风：听你说话，接收语音指令。
+   - 语音识别：把你说的话转成文字。
+4. 点击悬浮栏上的钥匙图标（或打开「设置 → 模型设置」），
+   填写接口地址、模型名称和密钥。
 
-Shortcuts:
-  Ctrl+Space  Mute / resume 7x24 voice listening
-  Opt+Space   Show / hide the floating bar
-  Opt+D       Toggle on-screen Metal drawing mode
-  Esc         Clear screen ink / stop current task
-  Esc x 2     Pause 7x24 session
+快捷键：
+  Ctrl+Space  暂停 / 恢复语音监听
+  Opt+Space   显示 / 隐藏悬浮栏
+  Opt+D       开启 / 退出屏幕绘画
+  Esc         清除涂鸦 / 停止当前任务
+  Esc ×2      立即暂停监听
 TXT
 
 if [ -f "$APP_DIR/Resources/AppIcon.icns" ]; then
@@ -180,7 +71,7 @@ if [ -f "$APP_DIR/Resources/AppIcon.icns" ]; then
   fi
 fi
 
-echo "==> Step 3/4: Creating compressed UDZO disk image -> $DMG_PATH"
+echo "==> 步骤 3/4：生成压缩 DMG 镜像 -> $DMG_PATH"
 rm -f "$DMG_PATH"
 hdiutil create \
   -volname "$VOL_NAME" \
@@ -190,9 +81,9 @@ hdiutil create \
   -imagekey zlib-level=9 \
   "$DMG_PATH"
 
-echo "==> Step 4/4: Verifying disk image integrity"
+echo "==> 步骤 4/4：校验磁盘镜像完整性"
 hdiutil verify "$DMG_PATH"
 SIZE="$(du -h "$DMG_PATH" | awk '{print $1}')"
 SHA="$(shasum -a 256 "$DMG_PATH" | awk '{print $1}')"
-echo "==> DMG ready: $DMG_PATH ($SIZE)"
+echo "==> DMG 已生成：${DMG_PATH}（${SIZE}）"
 echo "    SHA-256: $SHA"

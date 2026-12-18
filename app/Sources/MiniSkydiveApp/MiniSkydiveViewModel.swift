@@ -5,17 +5,17 @@ import Combine
 import CoreGraphics
 import Foundation
 import MiniSkydiveKit
+import Speech
 import SwiftUI
 
 /// Central `@MainActor` state store driving the Floating Bar, Menu Bar, Settings, History,
-/// OverlayController, BrainLauncher, and SkydiveSessionClient.
+/// OverlayController and the native Swift SkydiveSessionClient engine.
 @MainActor
 final class MiniSkydiveViewModel: ObservableObject {
     private let defaults = UserDefaults.standard
     private let llmKeyAccount = "vision_llm_api_key"
     private let asrKeyAccount = "remote_asr_api_key"
 
-    let brainLauncher = BrainLauncher()
     let session: SkydiveSessionClient
     let overlay = OverlayController()
     let hotkeys = GlobalHotkeyMonitor()
@@ -24,7 +24,7 @@ final class MiniSkydiveViewModel: ObservableObject {
     @Published var connection: ConnectionStatus = .offline
     @Published var connectionNote: String? = nil
     @Published var phase: AgentPhase = .idle
-    @Published var phaseLabel: String = "Listening"
+    @Published var phaseLabel: String = "聆听中"
     @Published var phaseDetail: String? = nil
     @Published var liveEnabled: Bool = true
     @Published var isSpeaking: Bool = false
@@ -35,9 +35,6 @@ final class MiniSkydiveViewModel: ObservableObject {
     @Published var activeTask: TaskRecord? = nil
 
     // Persisted configuration
-    @Published var brainWSURL: String {
-        didSet { defaults.set(brainWSURL, forKey: "ms.brainWSURL") }
-    }
     @Published var driveMode: Bool {
         didSet {
             defaults.set(driveMode, forKey: "ms.driveMode")
@@ -64,7 +61,7 @@ final class MiniSkydiveViewModel: ObservableObject {
     @Published var llmTokenInput: String = ""
     @Published var hasSavedLLMToken: Bool = false
 
-    @Published var asrMode: String = "local" // "local" | "http"
+    @Published var asrMode: String = "apple" // "apple" | "http" | "ws"
     @Published var asrEndpoint: String = "https://api.siliconflow.cn/v1/audio/transcriptions"
     @Published var asrModel: String = "FunAudioLLM/SenseVoiceSmall"
     @Published var asrTokenInput: String = ""
@@ -77,29 +74,28 @@ final class MiniSkydiveViewModel: ObservableObject {
     @Published var hasScreenPermission: Bool = false
     @Published var hasAccessibilityPermission: Bool = false
     @Published var hasMicPermission: Bool = false
+    @Published var hasSpeechPermission: Bool = false
 
     private var bubbleDismissWork: DispatchWorkItem?
     private var cancellables = Set<AnyCancellable>()
     var onToggleBarRequested: (() -> Void)?
 
     init() {
-        let savedWS = defaults.string(forKey: "ms.brainWSURL") ?? MiniSkydiveConstants.defaultBrainWSURL
-        self.brainWSURL = savedWS
         self.driveMode = defaults.object(forKey: "ms.driveMode") == nil ? true : defaults.bool(forKey: "ms.driveMode")
         self.letModelSeeOwnWindow = defaults.bool(forKey: "ms.seeOwnWindow")
         self.routeRepliesToCaptions = defaults.bool(forKey: "ms.routeCaptions")
         self.llmBaseURL = defaults.string(forKey: "ms.saved.llmBaseURL") ?? ""
         self.llmModel = defaults.string(forKey: "ms.saved.llmModel") ?? ""
-        self.asrMode = defaults.string(forKey: "ms.saved.asrMode") ?? "local"
+        self.asrMode = SkydiveSessionClient.normalizedASRMode(defaults.string(forKey: "ms.saved.asrMode") ?? "apple")
         self.asrEndpoint = defaults.string(forKey: "ms.saved.asrEndpoint") ?? "https://api.siliconflow.cn/v1/audio/transcriptions"
         self.asrModel = defaults.string(forKey: "ms.saved.asrModel") ?? "FunAudioLLM/SenseVoiceSmall"
         self.hasSavedLLMToken = KeychainStore.load(account: llmKeyAccount) != nil
         self.hasSavedASRToken = KeychainStore.load(account: asrKeyAccount) != nil
 
-        let url = URL(string: savedWS) ?? URL(string: MiniSkydiveConstants.defaultBrainWSURL)!
-        self.session = SkydiveSessionClient(wsURL: url)
+        self.session = SkydiveSessionClient()
         self.session.delegate = self
 
+        session.setASRMode(asrMode)
         overlay.model.routeRepliesToCaptions = routeRepliesToCaptions
         overlay.model.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
@@ -107,11 +103,6 @@ final class MiniSkydiveViewModel: ObservableObject {
 
         wireHotkeys()
         refreshPermissions()
-    }
-
-    var parsedWSURL: URL {
-        URL(string: brainWSURL.trimmingCharacters(in: .whitespacesAndNewlines))
-            ?? URL(string: MiniSkydiveConstants.defaultBrainWSURL)!
     }
 
     func startApp() {
@@ -125,136 +116,87 @@ final class MiniSkydiveViewModel: ObservableObject {
     func shutdown() {
         hotkeys.stop()
         session.disconnect()
-        brainLauncher.stopIfOwned()
     }
 
     func bootAndConnect() {
-        let wsURL = parsedWSURL
-        session.updateEndpoint(wsURL)
         connection = .connecting
-        connectionNote = "Starting local runtime..."
-
-        var env: [String: String] = [:]
-        if let savedURL = defaults.string(forKey: "ms.saved.llmBaseURL"), !savedURL.isEmpty {
-            env["SKYDIVE_API_BASE_URL"] = savedURL
-        }
-        if let savedModel = defaults.string(forKey: "ms.saved.llmModel"), !savedModel.isEmpty {
-            env["SKYDIVE_MODEL"] = savedModel
-        }
-        if let savedASRMode = defaults.string(forKey: "ms.saved.asrMode"), !savedASRMode.isEmpty {
-            env["SKYDIVE_ASR_MODE"] = savedASRMode
-        }
-        if let savedASREndpoint = defaults.string(forKey: "ms.saved.asrEndpoint"), !savedASREndpoint.isEmpty {
-            env["SKYDIVE_ASR_URL"] = savedASREndpoint
-        }
-        if let savedASRModel = defaults.string(forKey: "ms.saved.asrModel"), !savedASRModel.isEmpty {
-            env["SKYDIVE_ASR_MODEL"] = savedASRModel
-        }
-        if let llmTok = KeychainStore.load(account: llmKeyAccount) {
-            env["SKYDIVE_API_TOKEN"] = llmTok
-        }
-        if let asrTok = KeychainStore.load(account: asrKeyAccount) {
-            env["SKYDIVE_ASR_TOKEN"] = asrTok
-        }
-
-        Task {
-            let outcome = await brainLauncher.ensureRunning(
-                wsURL: wsURL,
-                extraEnv: env,
-                onProgress: { [weak self] msg in
-                    Task { @MainActor in self?.connectionNote = msg }
-                }
-            )
-            switch outcome {
-            case .alreadyRunning, .started:
-                self.connectionNote = nil
-                await self.syncConfigFromBackend()
-                self.session.connect(
-                    liveOn: self.liveEnabled,
-                    driveMode: self.driveMode,
-                    includeOwnWindows: self.letModelSeeOwnWindow
-                )
-            case .failed(let msg):
-                self.connection = .unreachable
-                self.connectionNote = msg
-            }
-        }
+        connectionNote = nil
+        let settings = LocalAgentConfigStore.loadSettings(defaults: defaults)
+        applyLoadedSettings(settings)
+        session.updateSettings(settings)
+        session.connect(
+            liveOn: liveEnabled,
+            driveMode: driveMode,
+            includeOwnWindows: letModelSeeOwnWindow
+        )
     }
 
-    func syncConfigFromBackend() async {
-        guard let cfg = await SkydiveSessionClient.fetchRuntimeConfig(wsURL: parsedWSURL) else { return }
-        llmBaseURL = cfg.llmBaseURL
-        llmModel = cfg.llmModel
-        hasSavedLLMToken = cfg.llmHasToken || (KeychainStore.load(account: llmKeyAccount) != nil)
-        asrMode = cfg.asrMode
-        asrEndpoint = cfg.asrEndpoint
-        asrModel = cfg.asrModel
-        hasSavedASRToken = cfg.asrHasToken || (KeychainStore.load(account: asrKeyAccount) != nil)
+    private func applyLoadedSettings(_ s: AgentRuntimeSettings) {
+        llmBaseURL = s.llmBaseURL
+        llmModel = s.llmModel
+        hasSavedLLMToken = !(s.llmToken ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        asrMode = SkydiveSessionClient.normalizedASRMode(s.asrMode)
+        asrEndpoint = s.asrEndpoint
+        asrModel = s.asrModel
+        hasSavedASRToken = !(s.asrToken ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        session.setASRMode(asrMode)
+    }
+
+    /// Reload the locally persisted configuration (native engine, no backend server).
+    func refreshSavedSettings() {
+        let loaded = LocalAgentConfigStore.loadSettings(defaults: defaults)
+        applyLoadedSettings(loaded)
+        session.updateSettings(loaded)
     }
 
     func applyConfig(clearLLMToken: Bool = false, clearASRToken: Bool = false) {
         let newLLMTok = llmTokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
         let newASRTok = asrTokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let existingLLM = KeychainStore.load(account: llmKeyAccount)
+        let existingASR = KeychainStore.load(account: asrKeyAccount)
 
+        let effectiveLLMTok: String?
         if clearLLMToken {
-            KeychainStore.delete(account: llmKeyAccount)
-            llmTokenInput = ""
+            effectiveLLMTok = nil
             hasSavedLLMToken = false
         } else if !newLLMTok.isEmpty {
-            KeychainStore.save(account: llmKeyAccount, secret: newLLMTok)
-            llmTokenInput = ""
+            effectiveLLMTok = newLLMTok
             hasSavedLLMToken = true
+        } else {
+            effectiveLLMTok = existingLLM
+            hasSavedLLMToken = existingLLM != nil
         }
 
+        let effectiveASRTok: String?
         if clearASRToken {
-            KeychainStore.delete(account: asrKeyAccount)
-            asrTokenInput = ""
+            effectiveASRTok = nil
             hasSavedASRToken = false
         } else if !newASRTok.isEmpty {
-            KeychainStore.save(account: asrKeyAccount, secret: newASRTok)
-            asrTokenInput = ""
+            effectiveASRTok = newASRTok
             hasSavedASRToken = true
+        } else {
+            effectiveASRTok = existingASR
+            hasSavedASRToken = existingASR != nil
         }
 
-        isSavingConfig = true
-        configBanner = nil
-
-        let effectiveLLMTok: String? = clearLLMToken ? nil : (newLLMTok.isEmpty ? nil : newLLMTok)
-        let effectiveASRTok: String? = clearASRToken ? nil : (newASRTok.isEmpty ? nil : newASRTok)
-
-        Task {
-            let result = await SkydiveSessionClient.postRuntimeConfig(
-                wsURL: parsedWSURL,
-                llmBaseURL: llmBaseURL,
-                llmModel: llmModel,
-                llmToken: effectiveLLMTok,
-                clearLLMToken: clearLLMToken,
-                asrMode: asrMode,
-                asrEndpoint: asrEndpoint,
-                asrModel: asrModel,
-                asrToken: effectiveASRTok,
-                clearASRToken: clearASRToken
-            )
-            self.isSavingConfig = false
-            switch result {
-            case .success(let updated):
-                self.llmBaseURL = updated.llmBaseURL
-                self.llmModel = updated.llmModel
-                self.asrMode = updated.asrMode
-                self.asrEndpoint = updated.asrEndpoint
-                self.asrModel = updated.asrModel
-                self.hasSavedLLMToken = updated.llmHasToken
-                self.hasSavedASRToken = updated.asrHasToken
-                self.defaults.set(updated.llmBaseURL, forKey: "ms.saved.llmBaseURL")
-                self.defaults.set(updated.llmModel, forKey: "ms.saved.llmModel")
-                self.defaults.set(updated.asrMode, forKey: "ms.saved.asrMode")
-                self.defaults.set(updated.asrEndpoint, forKey: "ms.saved.asrEndpoint")
-                self.defaults.set(updated.asrModel, forKey: "ms.saved.asrModel")
-                self.configBanner = "Saved & applied"
-            case .failure(let err):
-                self.configBanner = "Save failed: \(err.localizedDescription)"
-            }
-        }
+        let targetASRMode = SkydiveSessionClient.normalizedASRMode(asrMode)
+        asrMode = targetASRMode
+        let settings = AgentRuntimeSettings(
+            llmBaseURL: llmBaseURL,
+            llmModel: llmModel,
+            llmToken: effectiveLLMTok,
+            asrMode: targetASRMode,
+            asrEndpoint: asrEndpoint,
+            asrModel: asrModel,
+            asrToken: effectiveASRTok,
+            driveMode: driveMode
+        )
+        LocalAgentConfigStore.saveSettings(settings, defaults: defaults)
+        llmTokenInput = ""
+        asrTokenInput = ""
+        session.updateSettings(settings)
+        session.setASRMode(targetASRMode)
+        configBanner = "已保存"
     }
 
     func toggleLive() {
@@ -309,6 +251,7 @@ final class MiniSkydiveViewModel: ObservableObject {
         hasScreenPermission = CGPreflightScreenCaptureAccess()
         hasAccessibilityPermission = AXIsProcessTrusted()
         hasMicPermission = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        hasSpeechPermission = SFSpeechRecognizer.authorizationStatus() == .authorized
     }
 
     func requestScreenPermission() {
@@ -324,6 +267,12 @@ final class MiniSkydiveViewModel: ObservableObject {
 
     func requestMicPermission() {
         AVCaptureDevice.requestAccess(for: .audio) { [weak self] _ in
+            DispatchQueue.main.async { self?.refreshPermissions() }
+        }
+    }
+
+    func requestSpeechPermission() {
+        SFSpeechRecognizer.requestAuthorization { [weak self] _ in
             DispatchQueue.main.async { self?.refreshPermissions() }
         }
     }
@@ -379,16 +328,17 @@ extension MiniSkydiveViewModel: SkydiveSessionDelegate {
         Task { @MainActor in
             self.connection = status
             self.connectionNote = (status == .connected) ? nil : detail
-            if status == .connected {
-                await self.syncConfigFromBackend()
-            }
         }
     }
 
     nonisolated func sessionDidUpdatePhase(_ phase: AgentPhase, label: String, detail: String?) {
         Task { @MainActor in
             self.phase = phase
-            self.phaseLabel = detail?.isEmpty == false ? detail! : label
+            if let detail, !detail.isEmpty {
+                self.phaseLabel = "\(label) · \(detail)"
+            } else {
+                self.phaseLabel = label
+            }
             self.phaseDetail = detail
         }
     }
@@ -473,8 +423,16 @@ extension MiniSkydiveViewModel: SkydiveSessionDelegate {
 
     nonisolated func sessionDidReceiveError(code: String, message: String) {
         Task { @MainActor in
+            let prefix: String
+            switch code {
+            case "mic": prefix = "麦克风"
+            case "speech": prefix = "语音识别"
+            case "audio": prefix = "音频"
+            case "runtime": prefix = "程序"
+            default: prefix = "提示"
+            }
             self.presentBubble(
-                LiveBubble(text: "[\(code)] \(message)", isTranscript: false, isFinal: true, usesScreenCaption: false),
+                LiveBubble(text: "【\(prefix)】\(message)", isTranscript: false, isFinal: true, usesScreenCaption: false),
                 autoDismissAfter: 9.0
             )
         }

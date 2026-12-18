@@ -1,84 +1,38 @@
 #!/bin/bash
-# One-command installer for Skydive-Agent (macOS Apple Silicon / Intel, macOS 14+)
+# One-command builder/installer for MiniSkydive (native Swift macOS app, macOS 14+)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 
 echo "============================================================"
-echo "  Skydive-Agent Installer"
-echo "  Project root: $ROOT"
+echo "  MiniSkydive 安装程序（纯原生 Swift，无 Python 依赖）"
+echo "  项目目录：$ROOT"
 echo "============================================================"
 
 # 1. Check macOS Swift toolchain
 if ! command -v swift >/dev/null 2>&1; then
-  echo "[ERR] Swift / Xcode Command Line Tools not found." >&2
-  echo "      Run: xcode-select --install" >&2
+  echo "[错误] 未找到 Swift / Xcode Command Line Tools。" >&2
+  echo "       请运行：xcode-select --install" >&2
   exit 1
 fi
 echo "[OK] Swift: $(swift --version | head -n 1)"
 
-# 2. Pick Python 3.11+ or uv
-find_python() {
-  for cand in python3.12 python3.11 python3.13 python3; do
-    if command -v "$cand" >/dev/null 2>&1; then
-      if "$cand" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
-        command -v "$cand"
-        return 0
-      fi
-    fi
-  done
-  return 1
-}
-
-if command -v uv >/dev/null 2>&1; then
-  echo "[..] Setting up Python virtualenv via uv..."
-  if [ ! -x "$ROOT/.venv/bin/python" ]; then
-    uv venv --python 3.12 "$ROOT/.venv" || uv venv "$ROOT/.venv"
-  fi
-  uv pip install --python "$ROOT/.venv/bin/python" -e "$ROOT"
-  # Install Silero VAD ONNX weights WITHOUT pulling 2GB PyTorch
-  uv pip install --python "$ROOT/.venv/bin/python" --no-deps silero-vad
-else
-  PY_BIN="$(find_python || true)"
-  if [ -z "$PY_BIN" ]; then
-    echo "[ERR] Python 3.11+ is required (or install uv: brew install uv)." >&2
-    exit 1
-  fi
-  echo "[..] Setting up Python virtualenv via $PY_BIN..."
-  if [ ! -x "$ROOT/.venv/bin/python" ]; then
-    "$PY_BIN" -m venv "$ROOT/.venv"
-  fi
-  "$ROOT/.venv/bin/python" -m pip install --upgrade pip wheel setuptools
-  "$ROOT/.venv/bin/python" -m pip install -e "$ROOT"
-  # Install Silero VAD ONNX weights WITHOUT pulling 2GB PyTorch
-  "$ROOT/.venv/bin/python" -m pip install --no-deps silero-vad
-fi
-
-# 3. Verify local Silero ONNX VAD + Quartz bindings
-echo "[..] Verifying Python runtime & local Silero ONNX VAD..."
-"$ROOT/.venv/bin/python" -c "
-from skydive_agent.audio.vad import make_vad
-from skydive_agent.config import load_config
-cfg = load_config('config.toml')
-vad = make_vad(cfg.vad)
-print('[OK] Local VAD backend ready:', vad.backend_name)
-"
-
-# 4. Build native Skydive-Agent.app & register local brain path
-echo "[..] Building native macOS menu-bar app (Release)..."
-chmod +x "$ROOT/app/scripts/bundle.sh" "$ROOT/start_app.sh"
+# 2. Build native macOS app (in-process Swift runtime, no backend server)
+echo "[..] 正在构建原生 macOS 应用（Release）..."
+chmod +x "$ROOT/app/scripts/bundle.sh" "$ROOT/start_app.sh" "$ROOT/app/scripts/package_dmg.sh"
 "$ROOT/app/scripts/bundle.sh"
 
 echo ""
 echo "============================================================"
-echo "  Install complete!"
+echo "  安装完成！"
 echo "============================================================"
-echo "Next steps:"
-echo "  1. Configure your API Base URL, Model, and API Token in .env.local (see .env.example),"
-echo "     config.toml, POST /v1/config, or directly inside the macOS App -> API Config."
-echo "  2. Launch Skydive-Agent:"
+echo "后续步骤："
+echo "  1. 启动 MiniSkydive："
 echo "       ./start_app.sh"
-echo "  3. First launch: grant macOS Microphone, Accessibility, and"
-echo "     Screen Recording permissions when prompted (or in System Settings)."
+echo "     或直接打开 app/build/MiniSkydive.app"
+echo "  2. 在应用内「设置 -> 模型设置」或悬浮栏钥匙面板中配置视觉推理模型的"
+echo "     API 地址、模型与密钥（保存在本机 UserDefaults 与 macOS 钥匙串）。"
+echo "  3. 首次启动时请按系统提示授予：屏幕录制、辅助功能、麦克风与语音识别权限"
+echo "     （也可在「系统设置 -> 隐私与安全性」中开启）。"
 echo "============================================================"

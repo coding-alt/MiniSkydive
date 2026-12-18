@@ -1,11 +1,9 @@
 <div align="center">
   <a href="https://miniskydive.github.io"><img src="assets/banner.png" width="100%" alt="MiniSkydive — An Open-Source Exploration of OpenAI's Skydive" /></a>
-  <p><strong>You Speak, I Act</strong> — An open-source Skydive style desktop agent</p>
+  <p><strong>You Speak, I Act</strong> — An open-source Skydive-style desktop agent, 100% native Swift</p>
 
   <p>
-    <a href="https://github.com/MiG-NJU/MiniSkydive/releases/latest"><img src="https://img.shields.io/badge/App-macOS%2014%2B%20(.dmg)-0ea5e9?style=flat-square&logo=apple&logoColor=white" alt="macOS App (.dmg)" /></a>
-    <a href="plugin/skydive-computer-use"><img src="https://img.shields.io/badge/Plugin-MCP%20Server-7c3aed?style=flat-square" alt="MCP Plugin" /></a>
-    <a href="plugin/skydive-computer-use/skills/skydive-computer-use/SKILL.md"><img src="https://img.shields.io/badge/Skill-SKILL.md-10b981?style=flat-square" alt="Universal Skill" /></a>
+    <a href="https://github.com/coding-alt/MiniSkydive/releases/latest"><img src="https://img.shields.io/badge/App-macOS%2014%2B%20(.dmg)-0ea5e9?style=flat-square&logo=apple&logoColor=white" alt="macOS App (.dmg)" /></a>
     <a href="#open-api-configuration-url-model--token"><img src="https://img.shields.io/badge/API-OpenAI--Compatible-334155?style=flat-square" alt="OpenAI-Compatible API" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-475569?style=flat-square" alt="Apache-2.0 License" /></a>
   </p>
@@ -30,46 +28,49 @@
 
 <br />
 
-## Method
+## Pure Native Swift Architecture
 
-<p align="center">
-  <img src="assets/method.svg" alt="MiniSkydive Method Overview" width="100%" />
-</p>
+MiniSkydive has been fully migrated to a **100% native Swift macOS application**:
+
+- **No Python dependency**: the complete agent runtime executes in-process; no Python interpreter, virtualenv, first-launch runtime bootstrap or `setup_runtime.sh` is required.
+- **No backend process**: the app no longer launches a local server or listens on / connects to any HTTP or WebSocket port (the legacy `127.0.0.1:8790` backend is gone).
+- **Fully localized Chinese UI**: menus, settings, status labels, notifications and script output are localized while keeping the Google Material Design 3 style.
+
+All capabilities are implemented with native Swift frameworks:
+
+| Capability | Native implementation |
+| :--- | :--- |
+| User interface | SwiftUI (Material Design 3 inspired, Chinese localized) |
+| Screen capture & change detection | ScreenCaptureKit + native frame-diff estimator |
+| Microphone capture | AVAudioEngine (24 kHz mono PCM, hardware AEC) |
+| Default speech recognition | Apple native Speech Framework (`SFSpeechRecognizer`) |
+| Optional online ASR | OpenAI-compatible transcription endpoint |
+| Planning & reflection | In-process `SkyDiveRuntime` + streaming LLM client |
+| Desktop actions | Native Quartz (CGEvent) / Accessibility |
+| Screen ink & captions | Metal rendering + native overlay |
+| History & memory | Local `HistoryStore` + shared KV-cache memory |
+| Config persistence | UserDefaults + macOS Keychain |
+
+## Features
 
 - **Real-Time Streaming (Act Before You Finish)**: Listens to your voice and watches screen changes continuously — starting actions before you finish speaking, reacting automatically when the screen updates, and stopping immediately whenever you interrupt.
-- **Fast Action &amp; Deep Planning**: Fast mode executes GUI actions and voice replies immediately without thinking delay; planning mode checks whether the task actually succeeded, recalls past screens, and runs shell tools while new frames keep recording in the background.
+- **Fast Action & Deep Planning**: Fast mode executes GUI actions and voice replies immediately without thinking delay; planning mode checks whether the task actually succeeded, recalls past screens, and runs shell tools while new frames keep recording in the background.
 - **Computer Memory**: *The boundary of memory is the boundary of your computer* — breaking app silos so anything accessible on your Mac (browsers, local files, docs, chats, terminals, and IDEs) can be remembered and recalled by time range.
 
 <br />
 
-## Open API Configuration (URL, Model &amp; Token)
+## Open API Configuration (URL, Model & Token)
 
-Bring **any OpenAI-compatible Vision LLM and ASR endpoint**. Configure your **API Base URL**, **Model**, and **API Token** in whichever way fits your workflow:
+Bring **any OpenAI-compatible Vision LLM and ASR endpoint**. Configure your **API Base URL**, **Model**, and **API Token** directly in the app:
 
 | Method | How to Configure |
 | :--- | :--- |
-| **macOS App UI** | Click the menu bar icon → **API** quick panel (or **Settings → API &amp; Model**) → enter **API Base URL**, **Model**, and **API Token** → **Save &amp; Apply** |
-| **Local `.env.local`** | `cp .env.example .env.local` and set `SKYDIVE_API_BASE_URL`, `SKYDIVE_MODEL`, `SKYDIVE_API_TOKEN` *(git-ignored)* |
-| **Project [`config.toml`](config.toml)** | Edit `base_url`, `model`, and `api_key_env` under `[llm]` and `[asr]` |
-| **Runtime HTTP API** | Live-switch without restarting via `GET` / `POST http://127.0.0.1:8790/v1/config` |
-
-```bash
-# Example: live-update Vision LLM (and optional remote ASR) at runtime
-curl -X POST http://127.0.0.1:8790/v1/config \
-  -H "Content-Type: application/json" \
-  -d '{
-    "url": "https://api.example.com/v1",
-    "model": "your-vision-model",
-    "token": "sk-your-vision-llm-api-key",
-    "asr": {
-      "mode": "local"
-    }
-  }'
-```
+| **macOS App UI** | Click the key icon on the floating bar (or **Settings → Model**) → enter the endpoint, model name, and API key → **Save** (takes effect instantly, no restart needed) |
 
 > **Model Requirements:**
 > - **Vision Reasoning LLM**: Must support **vision / image input** (`image_url` via OpenAI-compatible `/v1/chat/completions`).
-> - **Speech Recognition (ASR)**: Ships with **built-in on-device streaming ASR (`SenseVoice-Small int8`)** enabled by default (~20 ms partial latency, zero ASR API key required, auto-cached on first run). You can also switch to **Remote API** anytime in the App UI with an **independent ASR API key** (e.g. `FunAudioLLM/SenseVoiceSmall` on [SiliconFlow](https://cloud.siliconflow.cn)).
+> - **Speech Recognition (ASR)**: Uses **Apple native speech recognition (macOS Speech Framework / `SFSpeechRecognizer`)** by default, performing streaming Chinese transcription (partial + final results) inside the app with **no model downloads and no ASR API key**. You can switch to **online OpenAI-compatible ASR** anytime in the App UI (**Settings → Model → Speech Recognition** or the floating bar model drawer) and configure the endpoint, model, and an independent ASR key (e.g. `FunAudioLLM/SenseVoiceSmall` on [SiliconFlow](https://cloud.siliconflow.cn)).
+> - Saved settings live in local `UserDefaults`, while API keys are stored in the **macOS Keychain** (`ai.miniskydive.app.credentials`), never in the repository.
 
 <br />
 
@@ -77,56 +78,46 @@ curl -X POST http://127.0.0.1:8790/v1/config \
 
 **Option 1 · macOS `.dmg` Installer (Apple Silicon, macOS 14+)**
 
-Download [**`MiniSkydive-macOS-arm64.dmg`**](https://github.com/MiG-NJU/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg) from [GitHub Releases](https://github.com/MiG-NJU/MiniSkydive/releases/latest), drag `MiniSkydive.app` into **Applications**, launch it, and enter your OpenAI-compatible **Vision LLM** URL, Model, and API Key in the menu bar UI (speech recognition runs locally out of the box via built-in `SenseVoice-Small int8`).
+Download [**`MiniSkydive-macOS-arm64.dmg`**](https://github.com/coding-alt/MiniSkydive/releases/latest/download/MiniSkydive-macOS-arm64.dmg) from [GitHub Releases](https://github.com/coding-alt/MiniSkydive/releases/latest), drag `MiniSkydive.app` into **Applications**, launch it, and you are ready to go (no runtime preparation).
 
-**Option 2 · Build &amp; Run from Source**
+**Option 2 · Build & Run from Source**
 
-**Requirements:** macOS 14+ (Apple Silicon recommended), Xcode Command Line Tools (`xcode-select --install`), Python 3.11+ (or `uv`), and any OpenAI-compatible **vision-capable** LLM API.
+**Requirements:** macOS 14+ (Apple Silicon recommended), Xcode Command Line Tools (`xcode-select --install`), Swift 5.9+ (build-time only), and any OpenAI-compatible **vision-capable** LLM API.
 
 ```bash
-git clone https://github.com/MiG-NJU/MiniSkydive.git
+git clone https://github.com/coding-alt/MiniSkydive.git
 cd MiniSkydive
 
-# 1. Install dependencies & build the native macOS app
+# 1. Build the native macOS app (pure Swift, no Python involved)
 ./install.sh
 
-# 2. Configure your API Base URL, Model & Token (or enter them directly in the App UI)
-cp .env.example .env.local
-
-# 3. Launch MiniSkydive
+# 2. Launch MiniSkydive
 ./start_app.sh
 ```
 
-> On first launch, grant `MiniSkydive` **Microphone**, **Accessibility**, and **Screen Recording** permissions in *System Settings → Privacy &amp; Security*. (For ad-hoc signed `.dmg` builds, right-click → **Open** on first launch if macOS Gatekeeper prompts.)
+On first launch, click the key icon on the floating bar (or open **Settings → Model**) and enter the endpoint, model name, and API key.
+
+> On first launch, grant `MiniSkydive` **Microphone**, **Speech Recognition**, **Accessibility**, and **Screen Recording** permissions in *System Settings → Privacy & Security*. (If a downloaded `.dmg` build is blocked by Gatekeeper, right-click the app → **Open** once.)
+>
+> When rebuilding locally, run `./app/scripts/setup_dev_cert.sh` once to create a stable `Skydive-Agent Dev` signing certificate. `bundle.sh` then reuses it automatically, so macOS treats every rebuild as the same app and does not ask for permissions again. For public distribution, sign with your `Developer ID Application` certificate and notarize the DMG.
 
 <br />
 
-## Shortcuts &amp; Commands
+## Shortcuts & Commands
 
 | Shortcut | Action | Command | Purpose |
 | :--- | :--- | :--- | :--- |
-| `Esc` | Clear screen ink and exit Draw mode, or stop the current task | `./start_app.sh` | Launch agent &amp; menu bar app |
-| `Esc × 2` | Pause 7×24 listening | `./start_app.sh doctor` | Check endpoints &amp; permissions |
-| `⌃Space` | Mute / unmute mic | `./start_app.sh stop` | Stop app &amp; local runtime |
-| `⌥Space` | Toggle control panel | `.venv/bin/pytest -v` | Run test suite |
-| `⌥D` | Toggle drawing on screen | `./app/scripts/bundle.sh` | Rebuild the macOS app |
+| `Esc` | Clear screen ink and exit Draw mode, or stop the current task | `./start_app.sh` | Launch the menu bar app |
+| `Esc × 2` | Pause / resume listening | `./start_app.sh doctor` | Check app signature, bundle and running status |
+| `⌃Space` | Mute / unmute mic | `./start_app.sh stop` | Stop MiniSkydive |
+| `⌥Space` | Toggle control panel | `./start_app.sh build` | Rebuild the native app |
+| `⌥D` | Toggle drawing on screen | `./app/scripts/bundle.sh` | Build `MiniSkydive.app` |
+| — | — | `./app/scripts/package_dmg.sh` | Package a `.dmg` and print its SHA-256 |
+| — | — | `./app/scripts/setup_dev_cert.sh` | Create a stable local signing certificate (run once) |
 
-Click the paintbrush on the floating bar (or press `⌥D`) to draw on screen with a Metal pen or marker, change colors, clear ink, or optionally route replies to the bottom caption bar. Explicit `caption` overlays always display in the bottom bar (Liquid Glass on macOS 26, blurred backdrop on macOS 14–15), while standard voice/reply cards keep the default floating bar UX.
+Click the paintbrush on the floating bar (or press `⌥D`) to draw on screen with a Metal pen or marker, change colors, clear ink, or optionally route replies to the bottom caption bar. Explicit `caption` overlays always display in the bottom bar, while standard voice/reply cards keep the default floating bar UX.
 
-Try “Circle this button on screen” for a temporary overlay, or “Draw a circle in Freeform” to draw inside the app. Say “clear ink” to remove the overlay.
-
-<br />
-
-## Plugin &amp; Skill Install
-
-```bash
-# Antigravity plugin · Codex / Claude Code / MCP harness skill
-./plugin/install_plugin.sh --antigravity
-./plugin/install_plugin.sh --codex
-./plugin/install_plugin.sh --all
-```
-
-See [`plugin/skydive-computer-use/README.md`](plugin/skydive-computer-use/README.md) for MCP JSON / TOML configs.
+Try “Circle this button on screen” for a temporary overlay, or “Draw a circle in Freeform” to draw inside the app. Say “clear ink” / “清除涂鸦” to remove the overlay.
 
 <br />
 

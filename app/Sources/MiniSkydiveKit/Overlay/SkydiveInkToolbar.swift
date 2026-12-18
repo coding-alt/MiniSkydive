@@ -51,32 +51,45 @@ final class SkydiveInkToolbar: NSPanel {
             root.addSubview(b)
         }
         clear.frame = NSRect(x: 3, y: 1, width: 101, height: 38)
-        clear.title = "Clear · Esc"
-        clear.toolTip = "Clear drawings and captions (Esc)"
+        clear.title = "清除涂鸦 · Esc"
+        clear.toolTip = "清除涂鸦和字幕（Esc）"
         clear.action = #selector(clearPressed)
         draw.frame = NSRect(x: 105, y: 1, width: 85, height: 38)
         draw.action = #selector(drawPressed)
         brush.frame = NSRect(x: 191, y: 1, width: 94, height: 38)
         brush.action = #selector(brushPressed)
-        brush.toolTip = "Switch between pen and marker"
+        brush.toolTip = "在画笔与记号笔之间切换"
         swatch.frame = NSRect(x: 285, y: 1, width: 40, height: 38)
         swatch.imagePosition = .imageOnly
         swatch.action = #selector(colorPressed)
-        swatch.image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: "Ink color")?
+        swatch.image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: "墨迹颜色")?
             .withSymbolConfiguration(.init(pointSize: 21, weight: .medium))
     }
 
+    private static func colorName(_ raw: String) -> String {
+        switch raw.lowercased() {
+        case "coral": return "珊瑚红"
+        case "amber": return "琥珀黄"
+        case "sky": return "天空蓝"
+        case "mint": return "薄荷绿"
+        case "violet": return "紫罗兰"
+        case "white": return "纯白"
+        case "ink": return "墨黑"
+        default: return raw
+        }
+    }
+
     func update(drawing: Bool, marker: Bool, color: String, visible: Bool) {
-        draw.title = drawing ? " Done" : " Draw"
+        draw.title = drawing ? " 完成" : " 绘制"
         draw.image = NSImage(systemSymbolName: drawing ? "checkmark" : "pencil", accessibilityDescription: nil)
         draw.contentTintColor = drawing ? .systemMint : .white
-        draw.toolTip = drawing ? "Resume click-through (⌥D)" : "Draw on screen (⌥D)"
-        brush.title = marker ? " Marker" : " Pen"
+        draw.toolTip = drawing ? "退出屏幕绘画（⌥D）" : "屏幕绘画（⌥D）"
+        brush.title = marker ? " 记号笔" : " 画笔"
         brush.image = NSImage(systemSymbolName: marker ? "highlighter" : "pencil.tip", accessibilityDescription: nil)
         brush.contentTintColor = marker ? .systemYellow : .white
         swatch.contentTintColor = InkPalette.color(color)
-        swatch.toolTip = "\(color.capitalized) · Next color"
-        swatch.setAccessibilityLabel("Ink color: \(color.capitalized). Select next color")
+        swatch.toolTip = "\(Self.colorName(color)) · 点击切换颜色"
+        swatch.setAccessibilityLabel("墨迹颜色：\(Self.colorName(color))，点击切换下一种颜色")
         if visible {
             // The floating controls also default to the upper right.
             let area = display.visibleFrame

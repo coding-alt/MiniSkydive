@@ -6,8 +6,6 @@ import SwiftUI
 public enum MiniSkydiveConstants {
     public static let appName = "MiniSkydive"
     public static let clientName = "MiniSkydive.app/1.0"
-    public static let defaultBrainWSURL = "ws://127.0.0.1:8790/v1/session"
-    public static let defaultBrainHTTPURL = "http://127.0.0.1:8790"
     /// Tag attached to `kCGEventSourceUserData` on every synthetic input event so our global
     /// keyboard monitor distinguishes agent actions from physical user input.
     public static let syntheticEventTag: Int64 = 0x05C7_D1FE
@@ -42,11 +40,11 @@ public enum AgentPhase: String, Equatable, Sendable {
 
     public var displayTitle: String {
         switch self {
-        case .idle: return "Idle"
-        case .listening: return "Listening"
-        case .working: return "Working"
-        case .paused: return "Paused"
-        case .error: return "Error"
+        case .idle: return "空闲"
+        case .listening: return "聆听中"
+        case .working: return "工作中"
+        case .paused: return "已暂停"
+        case .error: return "出错"
         }
     }
 }
@@ -153,36 +151,6 @@ public extension NSColor {
     }
 }
 
-// MARK: - Wire Payloads
-
-public struct IncomingCommand: Equatable, Sendable {
-    public let cmdId: String
-    public let line: String
-    public let frameSeq: UInt32
-    public let mode: String
-    public let displayId: Int?
-
-    public init(cmdId: String, line: String, frameSeq: UInt32, mode: String, displayId: Int?) {
-        self.cmdId = cmdId
-        self.line = line
-        self.frameSeq = frameSeq
-        self.mode = mode
-        self.displayId = displayId
-    }
-}
-
-public struct CommandOutcome: Equatable, Sendable {
-    public let cmdId: String
-    public let ok: Bool
-    public let error: String?
-
-    public init(cmdId: String, ok: Bool, error: String? = nil) {
-        self.cmdId = cmdId
-        self.ok = ok
-        self.error = error
-    }
-}
-
 public struct InkDrawInstruction: Equatable, Sendable {
     public let shape: String
     public let color: String?
@@ -229,70 +197,5 @@ public struct InkDrawInstruction: Equatable, Sendable {
         self.nx = nx
         self.ny = ny
         self.bg = bg
-    }
-}
-
-public struct BackendRuntimeConfig: Equatable, Sendable {
-    public var llmBaseURL: String
-    public var llmModel: String
-    public var llmHasToken: Bool
-    public var asrMode: String
-    public var asrEndpoint: String
-    public var asrModel: String
-    public var asrHasToken: Bool
-
-    public init(
-        llmBaseURL: String = "",
-        llmModel: String = "",
-        llmHasToken: Bool = false,
-        asrMode: String = "local",
-        asrEndpoint: String = "https://api.siliconflow.cn/v1/audio/transcriptions",
-        asrModel: String = "FunAudioLLM/SenseVoiceSmall",
-        asrHasToken: Bool = false
-    ) {
-        self.llmBaseURL = llmBaseURL
-        self.llmModel = llmModel
-        self.llmHasToken = llmHasToken
-        self.asrMode = asrMode
-        self.asrEndpoint = asrEndpoint
-        self.asrModel = asrModel
-        self.asrHasToken = asrHasToken
-    }
-}
-
-// MARK: - Media Binary Framing (>BdI)
-
-public enum MediaChannel: UInt8, Sendable {
-    case jpegFrame = 1
-    case pcm24kMono = 2
-}
-
-public enum MediaPacketCodec {
-    public static let headerByteCount = 13
-
-    /// Encode big-endian `>BdI` (1 byte channel + 8 byte IEEE754 double timestamp + 4 byte uint32 seq) + payload.
-    public static func encode(channel: MediaChannel, timestamp: Double, sequence: UInt32, payload: Data) -> Data {
-        var out = Data(capacity: headerByteCount + payload.count)
-        out.append(channel.rawValue)
-        var tsBits = timestamp.bitPattern.bigEndian
-        withUnsafeBytes(of: &tsBits) { out.append(contentsOf: $0) }
-        var seqBE = sequence.bigEndian
-        withUnsafeBytes(of: &seqBE) { out.append(contentsOf: $0) }
-        out.append(payload)
-        return out
-    }
-
-    public static func decodeHeader(_ data: Data) -> (channel: UInt8, timestamp: Double, sequence: UInt32)? {
-        guard data.count >= headerByteCount else { return nil }
-        let ch = data[data.startIndex]
-        var tsBits: UInt64 = 0
-        for i in 0..<8 {
-            tsBits = (tsBits << 8) | UInt64(data[data.startIndex + 1 + i])
-        }
-        var seq: UInt32 = 0
-        for i in 0..<4 {
-            seq = (seq << 8) | UInt32(data[data.startIndex + 9 + i])
-        }
-        return (ch, Double(bitPattern: tsBits), seq)
     }
 }

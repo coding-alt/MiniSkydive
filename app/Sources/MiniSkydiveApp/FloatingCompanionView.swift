@@ -2,7 +2,7 @@ import AppKit
 import MiniSkydiveKit
 import SwiftUI
 
-// MARK: - MiniSkydive Adaptive Design Tokens (Light/Dark macOS Material + Indigo/Cyan/Emerald Spectrum)
+// MARK: - Google Material 3 Design Tokens (Light / Dark adaptive color roles)
 
 enum MSDesign {
     static func adaptive(_ lightHex: UInt32, _ darkHex: UInt32, lightAlpha: CGFloat = 1, darkAlpha: CGFloat = 1) -> Color {
@@ -12,70 +12,190 @@ enum MSDesign {
         })
     }
 
-    static let indigo = adaptive(0x4F46E5, 0x6366F1)
-    static let indigoHi = adaptive(0x6366F1, 0x818CF8)
-    static let sky = adaptive(0x06B6D4, 0x22D3EE)
-    static let emerald = adaptive(0x059669, 0x10B981)
-    static let amber = adaptive(0xD97706, 0xF59E0B)
-    static let rose = adaptive(0xE11D48, 0xFB7185)
-    static let purple = adaptive(0x7C3AED, 0xA855F7)
+    // Material 3 baseline color roles
+    static let primary = adaptive(0x6750A4, 0xD0BCFF)
+    static let onPrimary = adaptive(0xFFFFFF, 0x381E72)
+    static let primaryContainer = adaptive(0xEADDFF, 0x4F378B)
+    static let onPrimaryContainer = adaptive(0x21005D, 0xEADDFF)
+    static let secondary = adaptive(0x625B71, 0xCCC2DC)
+    static let onSecondary = adaptive(0xFFFFFF, 0x332D41)
+    static let secondaryContainer = adaptive(0xE8DEF8, 0x4A4458)
+    static let onSecondaryContainer = adaptive(0x1D192B, 0xE8DEF8)
+    static let tertiary = adaptive(0x006A6A, 0x4FD8D8)
+    static let tertiaryContainer = adaptive(0x9CF0EE, 0x004F4F)
+    static let surface = adaptive(0xFEF7FF, 0x141218)
+    static let onSurface = adaptive(0x1D1B20, 0xE6E0E9)
+    static let onSurfaceVariant = adaptive(0x49454F, 0xCAC4D0)
+    static let surfaceContainerLowest = adaptive(0xFFFFFF, 0x0F0D13)
+    static let surfaceContainerLow = adaptive(0xF7F2FA, 0x1D1B20)
+    static let surfaceContainer = adaptive(0xF3EDF7, 0x211F26)
+    static let surfaceContainerHigh = adaptive(0xECE6F0, 0x2B2930)
+    static let surfaceContainerHighest = adaptive(0xE6E0E9, 0x36343B)
+    static let outline = adaptive(0x79747E, 0x938F99)
+    static let outlineVariant = adaptive(0xCAC4D0, 0x49454F)
+    static let error = adaptive(0xB3261E, 0xF2B8B5)
+    static let onError = adaptive(0xFFFFFF, 0x601410)
+    static let errorContainer = adaptive(0xF9DEDC, 0x8C1D18)
+    static let onErrorContainer = adaptive(0x410E0B, 0xF9DEDC)
+
+    // Semantic aliases kept for compatibility across views
+    static let indigo = primary
+    static let indigoHi = adaptive(0x7F67BE, 0xEADDFF)
+    static let sky = adaptive(0x0061A4, 0x9ECAFF)
+    static let emerald = adaptive(0x146C2E, 0x6DD58C)
+    static let amber = adaptive(0x7D5700, 0xF8BD48)
+    static let rose = error
+    static let purple = adaptive(0x7D5260, 0xEFB8C8)
+
+    // Material 3 shape scale
+    static let cornerExtraSmall: CGFloat = 4
+    static let cornerSmall: CGFloat = 8
+    static let cornerMedium: CGFloat = 12
+    static let cornerLarge: CGFloat = 16
+    static let cornerExtraLarge: CGFloat = 28
+
+    // Material 3 motion
+    static let motionStandard = Animation.spring(response: 0.32, dampingFraction: 0.80)
+    static let motionEmphasized = Animation.spring(response: 0.42, dampingFraction: 0.78)
 }
 
+/// Material 3 switch: compact 40×24 track with state-layer thumb.
 struct IndigoSwitchStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
-        HStack {
+        HStack(spacing: 8) {
             configuration.label
             Spacer(minLength: 8)
             ZStack(alignment: configuration.isOn ? .trailing : .leading) {
                 Capsule()
-                    .fill(configuration.isOn ? MSDesign.indigo : Color.primary.opacity(0.16))
-                    .frame(width: 34, height: 19)
-                Circle()
-                    .fill(.white)
-                    .shadow(color: .black.opacity(0.18), radius: 1, y: 1)
-                    .frame(width: 15, height: 15)
-                    .padding(.horizontal, 2)
+                    .fill(configuration.isOn ? MSDesign.primary : MSDesign.surfaceContainerHighest)
+                    .overlay(
+                        Capsule().stroke(
+                            configuration.isOn ? Color.clear : MSDesign.outline,
+                            lineWidth: 1.5
+                        )
+                    )
+                    .frame(width: 40, height: 24)
+                Group {
+                    if configuration.isOn {
+                        Circle()
+                            .fill(MSDesign.onPrimary)
+                            .frame(width: 17, height: 17)
+                            .padding(.horizontal, 3.5)
+                    } else {
+                        Circle()
+                            .fill(MSDesign.outline)
+                            .frame(width: 13, height: 13)
+                            .padding(.horizontal, 5.5)
+                    }
+                }
+                .animation(MSDesign.motionStandard, value: configuration.isOn)
             }
-            .animation(.spring(response: 0.22, dampingFraction: 0.82), value: configuration.isOn)
+            .contentShape(Capsule())
             .onTapGesture { configuration.isOn.toggle() }
         }
     }
 }
 
+/// Material 3 filled button.
 struct MSPrimaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 12)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(MSDesign.onPrimary)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(MSDesign.primary.opacity(isEnabled ? 1.0 : 0.38))
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .fill(Color.white.opacity(configuration.isPressed ? 0.16 : 0.0))
+                    )
+            )
+            .contentShape(Capsule())
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+/// Material 3 tonal / outlined secondary button.
+struct MSSecondaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(MSDesign.onSecondaryContainer)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7.5)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(MSDesign.secondaryContainer.opacity(isEnabled ? 1.0 : 0.45))
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .fill(MSDesign.onSecondaryContainer.opacity(configuration.isPressed ? 0.12 : 0.0))
+                    )
+            )
+            .contentShape(Capsule())
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+/// Material 3 text button.
+struct MSTextButtonStyle: ButtonStyle {
+    var color: Color = MSDesign.primary
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(color)
+            .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(LinearGradient(colors: [MSDesign.indigo, MSDesign.sky], startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .opacity(configuration.isPressed ? 0.82 : 1.0)
+                Capsule(style: .continuous)
+                    .fill(color.opacity(configuration.isPressed ? 0.12 : 0.0))
             )
+            .contentShape(Capsule())
     }
 }
 
-struct MSSecondaryButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 5.5)
+/// Rounded Material 3 elevated surface used by companion cards and drawers.
+struct MSSurfaceCardModifier: ViewModifier {
+    var radius: CGFloat = MSDesign.cornerExtraLarge
+    var stroke: Color = MSDesign.outlineVariant.opacity(0.7)
+    var fillOpacity: Double = 1.0
+
+    func body(content: Content) -> some View {
+        content
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.primary.opacity(configuration.isPressed ? 0.14 : 0.08))
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(.regularMaterial)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: radius, style: .continuous)
+                            .fill(MSDesign.surfaceContainerHigh.opacity(0.38 * fillOpacity))
+                    )
+                    .shadow(color: Color.black.opacity(0.16), radius: 12, y: 5)
+                    .shadow(color: Color.black.opacity(0.06), radius: 2, y: 1)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(Color.primary.opacity(0.14), lineWidth: 0.8)
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(stroke, lineWidth: 1)
             )
     }
 }
 
-// MARK: - MiniSkydive Floating Companion Bar (560pt Frosted Material Capsule + Indigo/Cyan Gradient Border)
+extension View {
+    func msSurfaceCard(
+        radius: CGFloat = MSDesign.cornerExtraLarge,
+        stroke: Color = MSDesign.outlineVariant.opacity(0.7),
+        fillOpacity: Double = 1.0
+    ) -> some View {
+        modifier(MSSurfaceCardModifier(radius: radius, stroke: stroke, fillOpacity: fillOpacity))
+    }
+}
+
+// MARK: - MiniSkydive Floating Companion Bar (Material 3 tone-1 surface capsule)
 
 struct FloatingCompanionView: View {
     @ObservedObject var vm: MiniSkydiveViewModel
@@ -89,6 +209,13 @@ struct FloatingCompanionView: View {
     enum DrawerKind { case none, ink, api, activity }
 
     private let barWidth: CGFloat = 560
+
+    private var inkNames: [String: String] {
+        [
+            "coral": "珊瑚红", "amber": "琥珀黄", "sky": "天空蓝", "mint": "薄荷绿",
+            "violet": "紫罗兰", "white": "纯白", "ink": "墨黑",
+        ]
+    }
 
     var body: some View {
         VStack(alignment: .center, spacing: 10) {
@@ -129,43 +256,45 @@ struct FloatingCompanionView: View {
                     .onChange(of: geo.size.height) { _, h in onHeightChange(h) }
             }
         )
-        .animation(.spring(response: 0.24, dampingFraction: 0.86), value: drawer)
-        .animation(.spring(response: 0.24, dampingFraction: 0.86), value: vm.bubble?.id)
+        .animation(MSDesign.motionEmphasized, value: drawer)
+        .animation(MSDesign.motionEmphasized, value: vm.bubble?.id)
     }
 
-    // MARK: - Phase Badge Info
+    // MARK: - Phase Badge Info (localized Chinese labels)
 
     private var phaseDisplay: (label: String, color: Color, busy: Bool) {
         switch vm.connection {
-        case .offline: return ("OFFLINE", .secondary, false)
-        case .connecting: return ("SYNC", MSDesign.amber, false)
-        case .unreachable: return ("RETRY", MSDesign.rose, false)
+        case .offline: return ("离线", MSDesign.onSurfaceVariant, false)
+        case .connecting: return ("连接中", MSDesign.amber, false)
+        case .unreachable: return ("重连中", MSDesign.rose, false)
         case .connected:
             if vm.isSpeaking {
-                return ("HEARING", MSDesign.sky, false)
+                return ("正在聆听", MSDesign.tertiary, false)
             }
             let busy = vm.activeTask != nil || vm.phase == .working
             let word = vm.phaseLabel.trimmingCharacters(in: .whitespacesAndNewlines)
             if !vm.liveEnabled && !busy {
-                return ("PAUSED", MSDesign.amber, false)
+                return ("已暂停", MSDesign.amber, false)
             }
             let lower = word.lowercased()
-            if lower.contains("plan") || lower.contains("think") {
-                return (word.uppercased(), MSDesign.indigo, true)
+            if lower.contains("规划") || lower.contains("plan") || lower.contains("think") {
+                return ("正在思考", MSDesign.primary, true)
             }
-            if lower.contains("search") || lower.contains("recall") {
-                return (word.uppercased(), MSDesign.sky, true)
+            if lower.contains("搜索") || lower.contains("search") || lower.contains("recall") {
+                return ("正在查找", MSDesign.sky, true)
             }
-            if lower.contains("tool") || lower.contains("bash") {
-                return (word.uppercased(), MSDesign.amber, true)
+            if lower.contains("工具") || lower.contains("tool") || lower.contains("bash") {
+                return ("正在处理", MSDesign.amber, true)
             }
-            if lower.contains("action") || busy {
-                return ((word.isEmpty ? "ACTION" : word.uppercased()), MSDesign.sky, true)
+            if lower.contains("动作") || lower.contains("action") || busy {
+                return ("正在操作", MSDesign.sky, true)
             }
-            if !word.isEmpty && vm.phase == .listening {
-                return ("LISTENING", MSDesign.emerald, false)
+            if vm.phase == .listening {
+                return ("聆听中", MSDesign.emerald, false)
             }
-            return vm.liveEnabled ? ("LIVE", MSDesign.emerald, false) : ("PAUSED", MSDesign.amber, false)
+            return vm.liveEnabled
+                ? ("在线", MSDesign.emerald, false)
+                : ("已暂停", MSDesign.amber, false)
         }
     }
 
@@ -176,7 +305,7 @@ struct FloatingCompanionView: View {
         let hasText = !vm.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
         return HStack(spacing: 10) {
-            // Left: Live Voice & Vision toggle pill with animated sine waveform
+            // Left: Live Voice & Vision toggle pill with animated waveform
             Button {
                 if vm.liveEnabled {
                     vm.stopCurrentTask()
@@ -188,39 +317,45 @@ struct FloatingCompanionView: View {
                 HStack(spacing: 7) {
                     ZStack {
                         Circle()
-                            .fill(vm.liveEnabled ? info.color.opacity(0.18) : Color.primary.opacity(0.08))
-                            .frame(width: 30, height: 30)
+                            .fill(vm.liveEnabled ? info.color.opacity(0.16) : MSDesign.surfaceContainerHighest)
+                            .frame(width: 32, height: 32)
                         if vm.liveEnabled {
                             BarWaveform(speaking: vm.isSpeaking, level: Double(vm.micLevel), color: info.color)
                         } else {
                             Image(systemName: "mic.slash.fill")
                                 .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(MSDesign.onSurfaceVariant)
                         }
                     }
                     Text(info.label)
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundStyle(vm.liveEnabled ? info.color : .secondary)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(vm.liveEnabled ? info.color : MSDesign.onSurfaceVariant)
                         .lineLimit(1)
                         .frame(maxWidth: 116, alignment: .leading)
                         .fixedSize(horizontal: true, vertical: false)
                         .padding(.trailing, 4)
                 }
-                .padding(.leading, 3)
-                .padding(.trailing, 6)
+                .padding(.leading, 4)
+                .padding(.trailing, 8)
                 .frame(height: 36)
-                .background(Capsule().fill(vm.liveEnabled ? info.color.opacity(0.15) : Color.primary.opacity(0.08)))
-                .overlay(Capsule().strokeBorder(vm.liveEnabled ? info.color.opacity(0.72) : Color.primary.opacity(0.30), lineWidth: 1.2))
-                .clipShape(Capsule())
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(vm.liveEnabled ? info.color.opacity(0.12) : MSDesign.surfaceContainerHighest.opacity(0.8))
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(vm.liveEnabled ? info.color.opacity(0.55) : MSDesign.outlineVariant, lineWidth: 1)
+                )
+                .clipShape(Capsule(style: .continuous))
             }
             .buttonStyle(.plain)
-            .help(vm.liveEnabled ? "Click to pause 24/7 voice & vision (⌃Space)" : "Click to start 24/7 voice & vision (⌃Space)")
+            .help(vm.liveEnabled ? "点击暂停语音监听（⌃Space）" : "点击开启语音监听（⌃Space）")
 
             // Center: Direct inline prompt input
-            TextField(info.busy ? "Ask MiniSkydive…" : "Ask MiniSkydive, or just speak…", text: $vm.draftText)
+            TextField(info.busy ? "问 MiniSkydive…" : "问 MiniSkydive，或直接说话…", text: $vm.draftText)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13.5, weight: .regular))
-                .foregroundStyle(.primary)
+                .foregroundStyle(MSDesign.onSurface)
                 .focused($inputFocused)
                 .onSubmit {
                     if hasText { vm.submitDraft() }
@@ -229,76 +364,71 @@ struct FloatingCompanionView: View {
             // Primary action: Stop (when running) OR Send (when text entered)
             if info.busy && !hasText {
                 Button { vm.stopCurrentTask() } label: {
-                    HStack(spacing: 4) {
-                        RoundedRectangle(cornerRadius: 1.5).fill(.white).frame(width: 7, height: 7)
-                        Text("Stop").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(.white)
+                    HStack(spacing: 5) {
+                        RoundedRectangle(cornerRadius: 1.5).fill(MSDesign.onError).frame(width: 7, height: 7)
+                        Text("停止").font(.system(size: 12, weight: .semibold)).foregroundStyle(MSDesign.onError)
                     }
-                    .padding(.horizontal, 10)
-                    .frame(height: 30)
-                    .background(Capsule().fill(MSDesign.rose))
+                    .padding(.horizontal, 12)
+                    .frame(height: 32)
+                    .background(Capsule(style: .continuous).fill(MSDesign.errorContainer.opacity(0.9)))
                 }
                 .buttonStyle(.plain)
-                .help("Stop current action (Esc)")
+                .help("停止当前操作（Esc）")
             } else if hasText {
                 Button { vm.submitDraft() } label: {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 30, height: 30)
-                        .background(
-                            Circle().fill(
-                                LinearGradient(colors: [MSDesign.indigo, MSDesign.sky], startPoint: .topLeading, endPoint: .bottomTrailing)
-                            )
-                        )
+                        .foregroundStyle(MSDesign.onPrimary)
+                        .frame(width: 32, height: 32)
+                        .background(Circle().fill(MSDesign.primary))
                 }
                 .buttonStyle(.plain)
+                .help("发送（Enter）")
             }
 
             // Subtle divider
             Rectangle()
-                .fill(Color.primary.opacity(0.12))
-                .frame(width: 0.8, height: 20)
+                .fill(MSDesign.outlineVariant.opacity(0.7))
+                .frame(width: 1, height: 22)
 
             // Right: Compact drawer toggles
-            HStack(spacing: 4) {
+            HStack(spacing: 2) {
                 barIconButton(
-                    "paintbrush.pointed",
+                    "paintbrush.pointed.fill",
                     active: drawer == .ink || vm.overlay.model.drawModeActive || vm.overlay.model.hasActiveInk,
-                    help: "Screen ink and captions (⌥D to draw)"
+                    help: "屏幕绘画与字幕（⌥D）"
                 ) {
                     drawer = (drawer == .ink) ? .none : .ink
                 }
-                barIconButton("key.horizontal", active: drawer == .api, help: "API URL, Model & Token") {
+                barIconButton("key.horizontal.fill", active: drawer == .api, help: "模型与密钥设置") {
                     drawer = (drawer == .api) ? .none : .api
                     if drawer == .api {
-                        Task { await vm.syncConfigFromBackend() }
+                        vm.refreshSavedSettings()
                     }
                 }
-                barIconButton("list.bullet.rectangle", active: drawer == .activity, help: "Active & Recent Runs") {
+                barIconButton("list.bullet.rectangle", active: drawer == .activity, help: "当前与最近任务") {
                     drawer = (drawer == .activity) ? .none : .activity
                 }
-                barIconButton("gearshape", active: false, help: "Settings", action: openSettings)
+                barIconButton("gearshape.fill", active: false, help: "设置", action: openSettings)
             }
         }
-        .padding(.horizontal, 9)
+        .padding(.horizontal, 10)
         .frame(width: barWidth, height: 52)
         .background(
-            Capsule()
+            Capsule(style: .continuous)
                 .fill(.regularMaterial)
-                .shadow(color: Color.black.opacity(0.22), radius: 10, y: 4)
+                .overlay(
+                    Capsule(style: .continuous)
+                        .fill(MSDesign.surfaceContainerHigh.opacity(0.42))
+                )
+                .shadow(color: Color.black.opacity(0.18), radius: 12, y: 5)
+                .shadow(color: Color.black.opacity(0.06), radius: 2, y: 1)
         )
         .overlay(
-            Capsule()
-                .stroke(
-                    LinearGradient(
-                        colors: [
-                            (vm.isSpeaking || inputFocused ? MSDesign.sky : MSDesign.indigo).opacity(vm.isSpeaking || inputFocused ? 0.95 : 0.72),
-                            (vm.isSpeaking || inputFocused ? MSDesign.indigo : MSDesign.sky).opacity(vm.isSpeaking || inputFocused ? 0.90 : 0.60),
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: vm.isSpeaking || inputFocused ? 1.8 : 1.5
+            Capsule(style: .continuous)
+                .strokeBorder(
+                    (vm.isSpeaking || inputFocused) ? MSDesign.primary : MSDesign.outlineVariant.opacity(0.85),
+                    lineWidth: (vm.isSpeaking || inputFocused) ? 1.8 : 1
                 )
         )
     }
@@ -307,9 +437,12 @@ struct FloatingCompanionView: View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(active ? MSDesign.indigo : .secondary)
-                .frame(width: 28, height: 28)
-                .background(Circle().fill(active ? MSDesign.indigo.opacity(0.14) : Color.clear))
+                .foregroundStyle(active ? MSDesign.primary : MSDesign.onSurfaceVariant)
+                .frame(width: 32, height: 32)
+                .background(
+                    Circle().fill(active ? MSDesign.primaryContainer.opacity(0.85) : Color.clear)
+                )
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .help(help)
@@ -323,10 +456,10 @@ struct FloatingCompanionView: View {
                 .foregroundStyle(MSDesign.amber)
             Text(note)
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.primary)
+                .foregroundStyle(MSDesign.onSurface)
                 .lineLimit(2)
             Spacer()
-            Button("Reconnect") {
+            Button("重新连接") {
                 vm.bootAndConnect()
             }
             .buttonStyle(MSSecondaryButtonStyle())
@@ -334,34 +467,35 @@ struct FloatingCompanionView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .frame(width: barWidth)
-        .background(drawerSurface(stroke: MSDesign.amber.opacity(0.65)))
+        .msSurfaceCard(radius: MSDesign.cornerLarge, stroke: MSDesign.amber.opacity(0.6))
     }
 
     // MARK: - Live Transcript / Assistant Reply Card
 
     private func liveResponseCard(_ b: LiveBubble) -> some View {
-        let accent = b.isTranscript ? MSDesign.sky : MSDesign.indigo
+        let accent = b.isTranscript ? MSDesign.tertiary : MSDesign.primary
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Circle().fill(accent).frame(width: 6, height: 6)
-                Text(b.isTranscript ? "LIVE VOICE" : "MINISKYDIVE")
-                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                Text(b.isTranscript ? "实时语音" : "MiniSkydive")
+                    .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(accent)
                 Spacer()
                 Button { vm.dismissBubble() } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 18, height: 18)
-                        .background(Circle().fill(Color.primary.opacity(0.06)))
+                        .foregroundStyle(MSDesign.onSurfaceVariant)
+                        .frame(width: 22, height: 22)
+                        .background(Circle().fill(MSDesign.surfaceContainerHighest.opacity(0.8)))
                 }
                 .buttonStyle(.plain)
+                .help("关闭")
             }
 
             let content = Text(b.text)
                 .font(.system(size: 13.5, weight: .regular))
-                .foregroundStyle(b.isTranscript ? .secondary : .primary)
+                .foregroundStyle(b.isTranscript ? MSDesign.onSurfaceVariant : MSDesign.onSurface)
                 .lineSpacing(3)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
@@ -378,15 +512,7 @@ struct FloatingCompanionView: View {
         .padding(.vertical, 12)
         .frame(width: barWidth)
         .fixedSize(horizontal: false, vertical: true)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(.regularMaterial)
-                .shadow(color: Color.black.opacity(0.20), radius: 10, y: 4)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(accent.opacity(0.72), lineWidth: 1.4)
-        )
+        .msSurfaceCard(radius: MSDesign.cornerExtraLarge, stroke: accent.opacity(0.45))
     }
 
     // MARK: - Screen Ink & Captions Drawer
@@ -394,46 +520,46 @@ struct FloatingCompanionView: View {
     private var inkDrawerCard: some View {
         VStack(spacing: 10) {
             HStack(spacing: 12) {
-                Toggle("Draw on Screen (⌥D)", isOn: Binding(
+                Toggle("屏幕绘画（⌥D）", isOn: Binding(
                     get: { vm.overlay.model.drawModeActive },
                     set: { vm.overlay.setDrawMode($0) }
                 ))
-                .frame(width: 184)
+                .frame(width: 186)
                 Spacer(minLength: 0)
-                Picker("Tool", selection: Binding(
+                Picker("工具", selection: Binding(
                     get: { vm.overlay.model.inkTool },
                     set: { vm.overlay.setDrawMode(vm.overlay.model.drawModeActive, tool: $0) }
                 )) {
-                    Text("Pen").tag(InkToolKind.pen)
-                    Text("Marker").tag(InkToolKind.marker)
+                    Text("画笔").tag(InkToolKind.pen)
+                    Text("记号笔").tag(InkToolKind.marker)
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
-                .tint(MSDesign.indigo)
-                .frame(width: 118)
-                HStack(spacing: 4) {
+                .frame(width: 124)
+                HStack(spacing: 2) {
                     ForEach(InkPalette.names, id: \.self) { name in
                         inkSwatch(name)
                     }
                 }
             }
-            Divider()
+            Divider().overlay(MSDesign.outlineVariant.opacity(0.6))
             HStack(spacing: 10) {
-                Toggle("Captions for Replies", isOn: $vm.routeRepliesToCaptions)
+                Toggle("在底部显示回复字幕", isOn: $vm.routeRepliesToCaptions)
                     .frame(width: 196)
                 Spacer()
                 Button { vm.overlay.clearInk() } label: {
-                    Label("Clear Ink", systemImage: "eraser")
+                    Label("清除涂鸦", systemImage: "eraser")
                 }
                 .buttonStyle(MSSecondaryButtonStyle())
-                .help("Clear screen ink, labels and captions (Esc)")
+                .help("清除涂鸦和字幕（Esc）")
             }
         }
         .font(.system(size: 12, weight: .medium))
+        .foregroundStyle(MSDesign.onSurface)
         .toggleStyle(IndigoSwitchStyle())
         .padding(14)
         .frame(width: barWidth)
-        .background(drawerSurface(stroke: MSDesign.indigo.opacity(0.58)))
+        .msSurfaceCard(radius: MSDesign.cornerExtraLarge, stroke: MSDesign.outlineVariant.opacity(0.8))
     }
 
     private func inkSwatch(_ name: String) -> some View {
@@ -443,14 +569,16 @@ struct FloatingCompanionView: View {
         } label: {
             Circle()
                 .fill(InkPalette.swiftUIColor(name))
-                .overlay(Circle().stroke(.primary.opacity(0.2), lineWidth: 0.8))
-                .frame(width: 17, height: 17)
-                .frame(width: 24, height: 24)
-                .overlay(Circle().stroke(selected ? MSDesign.indigo : .clear, lineWidth: 2))
+                .overlay(Circle().stroke(MSDesign.outline.opacity(0.5), lineWidth: 1))
+                .frame(width: 18, height: 18)
+                .padding(3)
+                .overlay(
+                    Circle().stroke(selected ? MSDesign.primary : Color.clear, lineWidth: 2)
+                )
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .help(name.capitalized)
+        .help(inkNames[name] ?? name)
     }
 
     // MARK: - API & Model Quick Drawer
@@ -458,19 +586,19 @@ struct FloatingCompanionView: View {
     private var apiDrawerCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("OPEN API CONFIGURATION")
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundStyle(MSDesign.indigo)
+                Text("模型设置")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(MSDesign.primary)
                 Spacer()
                 if let banner = vm.configBanner {
                     Text(banner)
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(banner.hasPrefix("Saved") ? MSDesign.emerald : MSDesign.rose)
+                        .foregroundStyle(banner.hasPrefix("已保存") ? MSDesign.emerald : MSDesign.rose)
                 }
                 Button { drawer = .none } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(MSDesign.onSurfaceVariant)
                 }
                 .buttonStyle(.plain)
                 .padding(.leading, 4)
@@ -478,46 +606,46 @@ struct FloatingCompanionView: View {
 
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
                 GridRow {
-                    Text("LLM URL").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                    Text("接口地址").font(.system(size: 11, weight: .medium)).foregroundStyle(MSDesign.onSurfaceVariant)
                     TextField("https://api.example.com/v1", text: $vm.llmBaseURL)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 11.5, design: .monospaced))
                 }
                 GridRow {
-                    Text("Model").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                    Text("模型名称").font(.system(size: 11, weight: .medium)).foregroundStyle(MSDesign.onSurfaceVariant)
                     TextField("your-vision-model", text: $vm.llmModel)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 11.5, design: .monospaced))
                 }
                 GridRow {
-                    Text("LLM Key").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                    Text("API 密钥").font(.system(size: 11, weight: .medium)).foregroundStyle(MSDesign.onSurfaceVariant)
                     HStack(spacing: 6) {
-                        SecureField(vm.hasSavedLLMToken ? "Saved (paste to replace)" : "sk-...", text: $vm.llmTokenInput)
+                        SecureField(vm.hasSavedLLMToken ? "已保存（粘贴可替换）" : "sk-...", text: $vm.llmTokenInput)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 11.5, design: .monospaced))
                         if vm.hasSavedLLMToken {
                             Image(systemName: "checkmark.circle.fill")
                                 .font(.system(size: 11))
                                 .foregroundStyle(MSDesign.emerald)
-                            Button("Clear") { vm.applyConfig(clearLLMToken: true) }
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
+                            Button("删除密钥") { vm.applyConfig(clearLLMToken: true) }
+                                .font(.system(size: 11))
+                                .foregroundStyle(MSDesign.onSurfaceVariant)
                                 .buttonStyle(.plain)
                         }
                     }
                 }
             }
 
-            Divider().opacity(0.35)
+            Divider().overlay(MSDesign.outlineVariant.opacity(0.6))
 
             HStack {
-                Text("SPEECH / ASR")
-                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                Text("语音识别")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(MSDesign.onSurfaceVariant)
                 Spacer()
                 Picker("", selection: $vm.asrMode) {
-                    Text("Built-in Local").tag("local")
-                    Text("Remote API").tag("http")
+                    Text("系统自带").tag("apple")
+                    Text("在线服务").tag("http")
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -525,54 +653,56 @@ struct FloatingCompanionView: View {
                 .frame(width: 196)
             }
 
-            if vm.asrMode == "local" {
-                HStack(spacing: 6) {
-                    Image(systemName: "waveform.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(MSDesign.emerald)
-                    Text("SenseVoice-Small int8 · On-device streaming (~20ms, no API key needed)")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
+            if vm.asrMode == "apple" {
+                MSHintBanner(
+                    text: "使用 Mac 自带识别，无需密钥",
+                    icon: "waveform.circle.fill",
+                    tint: MSDesign.emerald,
+                    compact: true
+                )
             } else {
                 Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
                     GridRow {
-                        Text("ASR URL").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                        Text("接口地址").font(.system(size: 11, weight: .medium)).foregroundStyle(MSDesign.onSurfaceVariant)
                         TextField("https://api.siliconflow.cn/v1/audio/transcriptions", text: $vm.asrEndpoint)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 11.5, design: .monospaced))
                     }
                     GridRow {
-                        Text("ASR Model").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
-                        TextField("FunAudioLLM/SenseVoiceSmall", text: $vm.asrModel)
+                        Text("模型名称").font(.system(size: 11, weight: .medium)).foregroundStyle(MSDesign.onSurfaceVariant)
+                        TextField("模型名称", text: $vm.asrModel)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 11.5, design: .monospaced))
                     }
                     GridRow {
-                        Text("ASR Key").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                        Text("API 密钥").font(.system(size: 11, weight: .medium)).foregroundStyle(MSDesign.onSurfaceVariant)
                         HStack(spacing: 6) {
-                            SecureField(vm.hasSavedASRToken ? "Saved (paste to replace)" : "sk-... (independent ASR key)", text: $vm.asrTokenInput)
+                            SecureField(vm.hasSavedASRToken ? "已保存（粘贴可替换）" : "sk-...", text: $vm.asrTokenInput)
                                 .textFieldStyle(.roundedBorder)
                                 .font(.system(size: 11.5, design: .monospaced))
                             if vm.hasSavedASRToken {
                                 Image(systemName: "checkmark.circle.fill")
                                     .font(.system(size: 11))
                                     .foregroundStyle(MSDesign.emerald)
-                                Button("Clear") { vm.applyConfig(clearASRToken: true) }
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(.secondary)
+                                Button("删除密钥") { vm.applyConfig(clearASRToken: true) }
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(MSDesign.onSurfaceVariant)
                                     .buttonStyle(.plain)
                             }
                         }
                     }
                 }
+                MSHintBanner(
+                    text: "语音会发送到该服务进行转写。",
+                    compact: true
+                )
             }
 
             HStack {
-                Button("All Settings...") { drawer = .none; openSettings() }
-                    .font(.system(size: 11.5)).foregroundStyle(.secondary).buttonStyle(.plain)
+                Button("更多设置…") { drawer = .none; openSettings() }
+                    .buttonStyle(MSTextButtonStyle(color: MSDesign.primary))
                 Spacer()
-                Button(vm.isSavingConfig ? "Applying…" : "Save & Apply") {
+                Button(vm.isSavingConfig ? "正在保存…" : "保存") {
                     vm.applyConfig()
                 }
                 .buttonStyle(MSPrimaryButtonStyle())
@@ -581,7 +711,7 @@ struct FloatingCompanionView: View {
         }
         .padding(14)
         .frame(width: barWidth)
-        .background(drawerSurface(stroke: MSDesign.indigo.opacity(0.58)))
+        .msSurfaceCard(radius: MSDesign.cornerExtraLarge, stroke: MSDesign.outlineVariant.opacity(0.8))
     }
 
     // MARK: - Activity & Recent Runs Drawer
@@ -589,22 +719,19 @@ struct FloatingCompanionView: View {
     private var activityDrawerCard: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Text(vm.activeTask != nil ? "ACTIVE TASK" : "RECENT RUNS")
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundStyle(MSDesign.indigo)
+                Text(vm.activeTask != nil ? "当前任务" : "最近运行")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(MSDesign.primary)
                 Spacer()
-                Button("Full History") { drawer = .none; openHistory() }
-                    .font(.system(size: 11, weight: .medium)).foregroundStyle(MSDesign.indigo).buttonStyle(.plain)
-                Button { NSApp.terminate(nil) } label: {
-                    Text("Quit").font(.system(size: 11, weight: .medium)).foregroundStyle(MSDesign.rose)
-                }
-                .buttonStyle(.plain)
-                .padding(.leading, 8)
+                Button("全部记录") { drawer = .none; openHistory() }
+                    .buttonStyle(MSTextButtonStyle(color: MSDesign.primary))
                 Button { drawer = .none } label: {
-                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(MSDesign.onSurfaceVariant)
                 }
                 .buttonStyle(.plain)
-                .padding(.leading, 4)
+                .padding(.leading, 2)
             }
 
             if let active = vm.activeTask {
@@ -613,80 +740,78 @@ struct FloatingCompanionView: View {
                         ProgressView().controlSize(.mini)
                         Text(active.title)
                             .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(MSDesign.onSurface)
                             .lineLimit(1)
                         Spacer()
-                        Button("Stop") { vm.stopCurrentTask() }
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(MSDesign.rose)
-                            .buttonStyle(.plain)
+                        Button("停止") { vm.stopCurrentTask() }
+                            .buttonStyle(MSTextButtonStyle(color: MSDesign.rose))
                     }
                     ForEach(Array(active.notes.suffix(4).enumerated()), id: \.offset) { _, note in
                         HStack(spacing: 6) {
-                            Circle().fill(MSDesign.sky).frame(width: 5, height: 5)
+                            Circle().fill(MSDesign.tertiary).frame(width: 5, height: 5)
                             Text(note)
                                 .font(.system(size: 11.5))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(MSDesign.onSurfaceVariant)
                                 .lineLimit(1)
                         }
                     }
                 }
             } else if vm.tasks.isEmpty {
-                Text("No runs yet — speak or type below to get started.")
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
+                MSHintBanner(
+                    text: "还没有记录，在下方说话或输入试试。",
+                    icon: "clock.arrow.circlepath",
+                    compact: true
+                )
             } else {
                 ForEach(vm.tasks.prefix(4)) { t in
                     HStack(spacing: 8) {
                         Circle()
-                            .fill(t.isActive ? MSDesign.sky : (t.state == "done" ? MSDesign.emerald : MSDesign.rose))
+                            .fill(t.isActive ? MSDesign.tertiary : (t.state == "done" ? MSDesign.emerald : MSDesign.rose))
                             .frame(width: 6, height: 6)
-                        Text(t.title).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
+                        Text(t.title)
+                            .font(.system(size: 12))
+                            .foregroundStyle(MSDesign.onSurface)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                         Spacer()
                         Button {
                             vm.rerunTask(t)
                         } label: {
                             Image(systemName: "arrow.clockwise")
                                 .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(MSDesign.onSurfaceVariant)
+                                .frame(width: 22, height: 22)
                         }
                         .buttonStyle(.plain)
-                        .help("Run again")
+                        .help("再次运行")
                         Text(relativeAge(t.updatedAt))
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(MSDesign.onSurfaceVariant)
                     }
                 }
             }
 
-            HStack(spacing: 12) {
-                Text("⌃Space Voice · ⌥Space Show/Hide Bar · Esc×2 Pause")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                Spacer()
-            }
+            MSHintBanner(
+                text: "⌃Space 语音 · ⌥Space 显示/隐藏 · 连按 Esc 暂停",
+                icon: "keyboard",
+                tint: MSDesign.onSurfaceVariant,
+                compact: true
+            )
             .padding(.top, 2)
         }
         .padding(14)
         .frame(width: barWidth)
-        .background(drawerSurface(stroke: MSDesign.indigo.opacity(0.58)))
-    }
-
-    private func drawerSurface(stroke: Color) -> some View {
-        RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .fill(.regularMaterial)
-            .shadow(color: Color.black.opacity(0.20), radius: 10, y: 4)
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(stroke, lineWidth: 1.4)
-            )
+        .msSurfaceCard(radius: MSDesign.cornerExtraLarge, stroke: MSDesign.outlineVariant.opacity(0.8))
     }
 
     private func relativeAge(_ date: Date) -> String {
         let s = Date().timeIntervalSince(date)
-        if s < 60 { return "now" }
-        if s < 3600 { return "\(max(1, Int(s / 60)))m" }
-        if s < 86400 { return "\(Int(s / 3600))h" }
+        if s < 60 { return "刚刚" }
+        if s < 3600 { return "\(max(1, Int(s / 60))) 分钟前" }
+        if s < 86400 { return "\(Int(s / 3600)) 小时前" }
         let f = DateFormatter()
-        f.dateFormat = "EEE"
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M月d日"
         return f.string(from: date)
     }
 }

@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
-	<string>en</string>
+	<string>zh_CN</string>
 	<key>CFBundleDisplayName</key>
 	<string>MiniSkydive</string>
 	<key>CFBundleExecutable</key>
@@ -33,13 +33,15 @@
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>NSScreenCaptureUsageDescription</key>
-	<string>MiniSkydive observes your screen so it can understand your visual context and verify actions.</string>
+	<string>MiniSkydive 需要查看屏幕，才能看懂当前界面并帮你操作。</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>MiniSkydive listens to your voice so you can speak naturally and trigger desktop actions.</string>
+	<string>MiniSkydive 需要麦克风权限，才能听懂你的语音指令。</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>MiniSkydive 需要语音识别权限，把你的话转成文字，以便理解并执行指令。</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>MiniSkydive uses Apple Events to launch and coordinate apps on your Mac.</string>
+	<string>MiniSkydive 需要控制其他应用，才能帮你打开应用并完成操作。</string>
 	<key>NSAccessibilityUsageDescription</key>
-	<string>MiniSkydive uses Accessibility to click, type, and draw on macOS while stopping immediately when you take over.</string>
+	<string>MiniSkydive 需要辅助功能权限，才能帮你点击、输入和绘制；你随时可以停止它。</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Apache-2.0 License</string>
 </dict>

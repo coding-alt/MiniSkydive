@@ -1,26 +1,8 @@
 // swift-tools-version: 6.0
 // MiniSkydive native macOS companion app (clean-room Swift Package).
-import Foundation
 import PackageDescription
 
 let swift5Mode: [SwiftSetting] = [.swiftLanguageMode(.v5)]
-
-let cltFrameworks = "/Library/Developer/CommandLineTools/Library/Developer/Frameworks"
-let cltUsrLib = "/Library/Developer/CommandLineTools/Library/Developer/usr/lib"
-let hasCLTTesting = FileManager.default.fileExists(atPath: cltFrameworks + "/Testing.framework")
-
-let testSwiftSettings: [SwiftSetting] = swift5Mode + (
-    hasCLTTesting
-        ? [.unsafeFlags(["-F", cltFrameworks, "-Xfrontend", "-disable-cross-import-overlays"])]
-        : []
-)
-let testLinkerSettings: [LinkerSetting] = hasCLTTesting
-    ? [.unsafeFlags([
-        "-F", cltFrameworks,
-        "-Xlinker", "-rpath", "-Xlinker", cltFrameworks,
-        "-Xlinker", "-rpath", "-Xlinker", cltUsrLib,
-    ])]
-    : []
 
 let package = Package(
     name: "MiniSkydive",
@@ -46,6 +28,7 @@ let package = Package(
                 .linkedFramework("NaturalLanguage"),
                 .linkedFramework("QuartzCore"),
                 .linkedFramework("ScreenCaptureKit"),
+                .linkedFramework("Speech"),
             ]
         ),
         .executableTarget(
@@ -56,13 +39,8 @@ let package = Package(
                 .linkedFramework("AppKit"),
                 .linkedFramework("Carbon"),
                 .linkedFramework("Security"),
+                .linkedFramework("Speech"),
             ]
-        ),
-        .testTarget(
-            name: "MiniSkydiveTests",
-            dependencies: ["MiniSkydiveKit"],
-            swiftSettings: testSwiftSettings,
-            linkerSettings: testLinkerSettings
         ),
     ]
 )

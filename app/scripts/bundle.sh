@@ -1,9 +1,7 @@
 #!/bin/bash
-# Build MiniSkydive.app into app/build/ and register the local Python brain path.
+# Build MiniSkydive.app into app/build/ (native Swift app, no Python runtime).
 set -eu
 cd "$(dirname "$0")/.."
-ROOT="$(cd .. && pwd)"
-
 CONFIG="${SKYDIVE_CONFIG:-release}"
 SIGN_ID="${SKYDIVE_SIGN_ID:-}"
 if [ -z "$SIGN_ID" ]; then
@@ -62,7 +60,7 @@ else
     -L "$BIN" -lMiniSkydiveKit -framework ScreenCaptureKit \
     -framework AVFoundation -framework ApplicationServices -framework AppKit \
     -framework Carbon -framework Security -framework Metal -framework MetalKit \
-    -framework QuartzCore -framework CoreText -framework NaturalLanguage -o "$BIN/MiniSkydiveApp"
+    -framework QuartzCore -framework CoreText -framework NaturalLanguage -framework Speech -o "$BIN/MiniSkydiveApp"
 fi
 
 APP="$OUT/MiniSkydive.app"
@@ -70,9 +68,6 @@ rm -rf "$APP" "$OUT/Skydive-Agent.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/MiniSkydiveApp" "$APP/Contents/MacOS/MiniSkydive"
 cp "Resources/MiniSkydive-Info.plist" "$APP/Contents/Info.plist"
-if [ ! -f "Resources/AppIcon.icns" ] && [ -x "$ROOT/.venv/bin/python" ]; then
-  "$ROOT/.venv/bin/python" "scripts/make_icon.py"
-fi
 if [ -f "Resources/AppIcon.icns" ]; then
   cp "Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 fi
@@ -82,22 +77,23 @@ fi
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
 if [ -n "$SIGN_ID" ]; then
-  codesign --force --options runtime --timestamp --entitlements "Resources/MiniSkydive.entitlements" --sign "$SIGN_ID" "$APP"
+  if ! security find-identity -v -p codesigning 2>/dev/null | grep -qF "\"$SIGN_ID\""; then
+    echo "[错误] 找不到有效的签名证书：$SIGN_ID" >&2
+    echo "       请检查「钥匙串访问」中的证书是否受信任，或用 SKYDIVE_SIGN_ID 指定其他证书。" >&2
+    exit 1
+  fi
+  sign_args=(--force --options runtime --entitlements "Resources/MiniSkydive.entitlements" --sign "$SIGN_ID")
+  case "$SIGN_ID" in
+    "Developer ID Application"*) sign_args+=(--timestamp) ;;
+    *) sign_args+=(--timestamp=none) ;;
+  esac
+  echo "==> 使用固定证书签名：$SIGN_ID"
+  codesign "${sign_args[@]}" "$APP"
 else
+  echo "==> 未找到本机固定证书，使用临时签名（重新打包后系统可能再次询问权限）"
   codesign --force --options runtime --entitlements "Resources/MiniSkydive.entitlements" --sign - "$APP"
 fi
 codesign --verify --strict "$APP"
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
 
-# Register the project root & venv Python so MiniSkydive.app always finds its brain
-SUPPORT_DIR="$HOME/Library/Application Support/Skydive-Agent"
-mkdir -p "$SUPPORT_DIR"
-cat > "$SUPPORT_DIR/brain.json" <<JSON
-{
-  "python": "$ROOT/.venv/bin/python",
-  "root": "$ROOT"
-}
-JSON
-
-echo "==> done: $ROOT/app/$APP"
-echo "    registered brain: $ROOT/.venv/bin/python"
+echo "==> 完成：${PWD}/${APP}（原生 Swift 应用，无 Python 运行时依赖）"

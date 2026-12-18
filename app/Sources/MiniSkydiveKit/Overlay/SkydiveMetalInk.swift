@@ -406,7 +406,7 @@ private enum CanvasError: LocalizedError {
     case missing(String)
     var errorDescription: String? {
         switch self {
-        case .missing(let part): return "Metal ink could not initialize \(part)"
+        case .missing: return "屏幕绘画启动失败，请重试。"
         }
     }
 }
@@ -425,7 +425,7 @@ private final class RasterInkSurface {
     var needsReset = true
 
     init(device: MTLDevice, size: CGSize, scale: CGFloat) throws {
-        guard let queue = device.makeCommandQueue() else { throw CanvasError.missing("a command queue") }
+        guard let queue = device.makeCommandQueue() else { throw CanvasError.missing("命令队列") }
         self.queue = queue
         self.scale = scale
         screen = CGRect(origin: .zero, size: size)
@@ -618,7 +618,7 @@ final class MetalInkCanvas: MTKView {
     override var isOpaque: Bool { false }
 
     init(size: CGSize, scale: CGFloat) throws {
-        guard let gpu = MTLCreateSystemDefaultDevice() else { throw CanvasError.missing("a Metal device") }
+        guard let gpu = MTLCreateSystemDefaultDevice() else { throw CanvasError.missing("Metal 设备") }
         surface = try RasterInkSurface(device: gpu, size: size, scale: scale)
         super.init(frame: CGRect(origin: .zero, size: size), device: gpu)
         isPaused = true
