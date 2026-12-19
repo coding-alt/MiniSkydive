@@ -13,7 +13,13 @@ let package = Package(
     ],
     targets: [
         .target(
+            name: "MiniSkydiveObjC",
+            path: "Sources/MiniSkydiveObjC",
+            publicHeadersPath: "include"
+        ),
+        .target(
             name: "MiniSkydiveKit",
+            dependencies: ["MiniSkydiveObjC"],
             swiftSettings: swift5Mode,
             linkerSettings: [
                 .linkedFramework("AppKit"),

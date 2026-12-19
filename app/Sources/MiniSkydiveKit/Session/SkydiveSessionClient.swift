@@ -307,6 +307,10 @@ public final class SkydiveSessionClient: NSObject, @unchecked Sendable {
             self?.notifyMain { $0.sessionDidReceiveError(code: "mic", message: msg) }
         }
 
+        micCapture.onInputDevicesChanged = { [weak self] in
+            self?.handleAudioInputDevicesChanged()
+        }
+
         screenCapture.onError = { msg in
             NSLog("MiniSkydive ScreenCaptureKit 错误：%@", msg)
         }
@@ -362,8 +366,29 @@ public final class SkydiveSessionClient: NSObject, @unchecked Sendable {
         return 20.0 * log10(max(rms, 1e-6))
     }
 
+    /// A headset or microphone was plugged in / removed: restart capture with the
+    /// current default input so voice becomes available automatically without relaunch.
+    private func handleAudioInputDevicesChanged() {
+        let muted = micCapture.isMuted
+        stateLock.lock()
+        let shouldRun = !isStopped && wantLive
+        let liveSession = session
+        let appleMode = Self.isAppleASRMode(_asrMode)
+        stateLock.unlock()
+        guard shouldRun, !muted else { return }
+        micCapture.restart()
+        if appleMode, liveSession != nil, MicCaptureEngine.hasAudioInputDevice() {
+            startAppleSpeechRecognition()
+        }
+    }
+
     private func startAppleSpeechRecognition() {
-        guard !isStopped, wantLive, appleASRActive else { return }
+        stateLock.lock()
+        let shouldStart = !isStopped && wantLive && Self.isAppleASRMode(_asrMode)
+        stateLock.unlock()
+        // Without any audio input device there is nothing to recognize; skip the
+        // speech task (and avoid needless permission prompts) — text input still works.
+        guard shouldStart, MicCaptureEngine.hasAudioInputDevice() else { return }
         speechRecognizer.start(
             locale: Locale(identifier: "zh-CN"),
             onPartial: { [weak self] text in
