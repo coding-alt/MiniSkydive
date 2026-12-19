@@ -4,8 +4,8 @@ import Foundation
 
 public struct LLMConfig: Codable, Equatable, Sendable {
     public var dialect: String = "deepseek"
-    public var baseURL: String = "http://127.0.0.1:8000/v1"
-    public var model: String = "your-vision-model"
+    public var baseURL: String = ""
+    public var model: String = ""
     public var apiKeyEnv: String = "SKYDIVE_API_TOKEN"
     public var apiKeyValue: String = ""
     public var apiKeyCleared: Bool = false
@@ -74,8 +74,8 @@ public struct VADConfig: Codable, Equatable, Sendable {
 
 public struct ASRConfig: Codable, Equatable, Sendable {
     public var mode: String = "apple"
-    public var endpoint: String = "https://api.siliconflow.cn/v1/audio/transcriptions"
-    public var model: String = "FunAudioLLM/SenseVoiceSmall"
+    public var endpoint: String = ""
+    public var model: String = ""
     public var apiKeyEnv: String = "SKYDIVE_ASR_TOKEN"
     public var apiKeyValue: String = ""
     public var apiKeyCleared: Bool = false
@@ -144,10 +144,12 @@ public struct AppConfig: Codable, Equatable, Sendable {
 
 public enum AgentConfigDefaults {
     public static let appleASRAliases: Set<String> = ["apple", "system", "sf", "native", "swift", "macos", "local"]
+    // No model provider endpoint, deployment id, or key is ever bundled with the app.
+    // Every user configures their own provider in Settings (or through environment variables).
     public static let defaultLLMBaseURL = ""
     public static let defaultLLMModel = ""
-    public static let defaultASREndpoint = "https://api.siliconflow.cn/v1/audio/transcriptions"
-    public static let defaultASRModel = "FunAudioLLM/SenseVoiceSmall"
+    public static let defaultASREndpoint = ""
+    public static let defaultASRModel = ""
 
     /// Doubao Seed vision models on Volcengine Ark ground targets on a normalized 0-1000
     /// grid, not raw screenshot pixels. Using pixel coordinates made every click land
@@ -246,22 +248,14 @@ public struct AgentRuntimeSettings: Equatable, Sendable {
         cfg.agent.jpegQuality = 60
         cfg.llm.reflectMaxTokens = 1024
         cfg.llm.reflectReasoningEffort = "low"
-        cfg.llm.baseURL = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? AgentConfigDefaults.defaultLLMBaseURL
-            : llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        cfg.llm.model = llmModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? AgentConfigDefaults.defaultLLMModel
-            : llmModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        cfg.llm.baseURL = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        cfg.llm.model = llmModel.trimmingCharacters(in: .whitespacesAndNewlines)
         cfg.agent.coordSpace = AgentConfigDefaults.defaultCoordinateSpace(forBaseURL: cfg.llm.baseURL)
         cfg.llm.apiKeyValue = (llmToken ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         cfg.llm.apiKeyCleared = cfg.llm.apiKeyValue.isEmpty
         cfg.asr.mode = AgentConfigDefaults.normalizeASRMode(asrMode)
-        cfg.asr.endpoint = asrEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? AgentConfigDefaults.defaultASREndpoint
-            : asrEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-        cfg.asr.model = asrModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? AgentConfigDefaults.defaultASRModel
-            : asrModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        cfg.asr.endpoint = asrEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        cfg.asr.model = asrModel.trimmingCharacters(in: .whitespacesAndNewlines)
         cfg.asr.apiKeyValue = (asrToken ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         cfg.asr.apiKeyCleared = cfg.asr.apiKeyValue.isEmpty
         cfg.agent.dryRun = !driveMode

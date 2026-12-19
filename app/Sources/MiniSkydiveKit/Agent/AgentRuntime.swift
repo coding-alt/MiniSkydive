@@ -1785,6 +1785,21 @@ public final class SkyDiveRuntime: @unchecked Sendable {
         earlyPartial: Bool = false,
         generation: Int
     ) async -> [String: Any] {
+        // Never call a model endpoint until the user has configured one in Settings.
+        let llmBase = cfg.llm.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let llmModelName = cfg.llm.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if llmBase.isEmpty || llmModelName.isEmpty {
+            if !proactiveWatch && !earlyPartial {
+                emit("error", [
+                    "stage": "config",
+                    "message": "请先在「设置 → 模型设置」填写接口地址、模型名称和密钥。",
+                    "goal": goal,
+                ])
+            }
+            finishGoalState(actedAny: false, earlyPartial: earlyPartial, generation: generation)
+            return ["status": "error", "goal": goal, "error": "llm_not_configured"]
+        }
+
         // Short utterances often reach final ASR without an intermediate partial.
         let instantClear: ActionCommand? = (proactiveWatch || earlyPartial) ? nil : ActionParser.matchInstantClear(goal)
         if instantClear == nil {

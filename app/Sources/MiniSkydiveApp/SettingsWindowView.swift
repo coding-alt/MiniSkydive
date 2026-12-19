@@ -173,9 +173,9 @@ struct SettingsWindowView: View {
                     .pickerStyle(.segmented)
 
                     if vm.asrMode != "apple" {
-                        TextField("接口地址", text: $vm.asrEndpoint, prompt: Text("https://api.siliconflow.cn/v1/audio/transcriptions"))
+                        TextField("接口地址", text: $vm.asrEndpoint, prompt: Text("https://api.example.com/v1/audio/transcriptions"))
                             .font(.system(.body, design: .monospaced))
-                        TextField("模型名称", text: $vm.asrModel, prompt: Text("FunAudioLLM/SenseVoiceSmall"))
+                        TextField("模型名称", text: $vm.asrModel, prompt: Text("your-asr-model"))
                             .font(.system(.body, design: .monospaced))
                         HStack {
                             SecureField(

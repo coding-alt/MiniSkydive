@@ -62,8 +62,8 @@ final class MiniSkydiveViewModel: ObservableObject {
     @Published var hasSavedLLMToken: Bool = false
 
     @Published var asrMode: String = "apple" // "apple" | "http" | "ws"
-    @Published var asrEndpoint: String = "https://api.siliconflow.cn/v1/audio/transcriptions"
-    @Published var asrModel: String = "FunAudioLLM/SenseVoiceSmall"
+    @Published var asrEndpoint: String = ""
+    @Published var asrModel: String = ""
     @Published var asrTokenInput: String = ""
     @Published var hasSavedASRToken: Bool = false
 
@@ -87,8 +87,8 @@ final class MiniSkydiveViewModel: ObservableObject {
         self.llmBaseURL = defaults.string(forKey: "ms.saved.llmBaseURL") ?? ""
         self.llmModel = defaults.string(forKey: "ms.saved.llmModel") ?? ""
         self.asrMode = SkydiveSessionClient.normalizedASRMode(defaults.string(forKey: "ms.saved.asrMode") ?? "apple")
-        self.asrEndpoint = defaults.string(forKey: "ms.saved.asrEndpoint") ?? "https://api.siliconflow.cn/v1/audio/transcriptions"
-        self.asrModel = defaults.string(forKey: "ms.saved.asrModel") ?? "FunAudioLLM/SenseVoiceSmall"
+        self.asrEndpoint = defaults.string(forKey: "ms.saved.asrEndpoint") ?? ""
+        self.asrModel = defaults.string(forKey: "ms.saved.asrModel") ?? ""
         // Resolve credentials through the single settings loader (env override or Keychain).
         let bootSettings = LocalAgentConfigStore.loadSettings(defaults: defaults)
         self.hasSavedLLMToken = !(bootSettings.llmToken ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -154,8 +154,10 @@ final class MiniSkydiveViewModel: ObservableObject {
     func applyConfig(clearLLMToken: Bool = false, clearASRToken: Bool = false) {
         let newLLMTok = llmTokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
         let newASRTok = asrTokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        let existingLLM = KeychainStore.load(account: llmKeyAccount)
-        let existingASR = KeychainStore.load(account: asrKeyAccount)
+        // Only touch the Keychain when an existing saved key is actually needed;
+        // typing a brand-new key must not trigger a Keychain prompt first.
+        let existingLLM: String? = (!clearLLMToken && newLLMTok.isEmpty) ? KeychainStore.load(account: llmKeyAccount) : nil
+        let existingASR: String? = (!clearASRToken && newASRTok.isEmpty) ? KeychainStore.load(account: asrKeyAccount) : nil
 
         let effectiveLLMTok: String?
         if clearLLMToken {

@@ -664,7 +664,7 @@ struct FloatingCompanionView: View {
                 Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
                     GridRow {
                         Text("接口地址").font(.system(size: 11, weight: .medium)).foregroundStyle(MSDesign.onSurfaceVariant)
-                        TextField("https://api.siliconflow.cn/v1/audio/transcriptions", text: $vm.asrEndpoint)
+                        TextField("https://api.example.com/v1/audio/transcriptions", text: $vm.asrEndpoint)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 11.5, design: .monospaced))
                     }
