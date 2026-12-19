@@ -36,6 +36,8 @@ public final class AppleSpeechRecognizer {
     private var restartFallback: DispatchWorkItem?
     private var lastPartial = ""
     private var deliveredFinalForTask = false
+    private var pendingFinalize = false
+    private var pendingAudio = Data()
     private var errorStreak = 0
     private struct Callbacks {
         let partial: TextHandler
@@ -89,11 +91,30 @@ public final class AppleSpeechRecognizer {
     }
 
     /// Feed 24 kHz mono PCM16 audio chunks captured by the microphone engine.
+    /// Audio that arrives while the previous utterance is finalizing is buffered
+    /// and replayed into the next recognition task, so no words are lost.
     public func append(pcmData: Data) {
         guard !pcmData.isEmpty else { return }
         queue.async { [weak self] in
-            guard let self, self.running, let req = self.request, !self.deliveredFinalForTask else { return }
+            guard let self, self.running, let req = self.request else { return }
+            if self.deliveredFinalForTask || self.pendingFinalize {
+                self.pendingAudio.append(pcmData)
+                if self.pendingAudio.count > 2_000_000 {
+                    self.pendingAudio = Data(self.pendingAudio.suffix(1_000_000))
+                }
+                return
+            }
             self.feedLocked(pcmData, to: req)
+        }
+    }
+
+    /// Local energy VAD detected end of speech: end the current audio segment now so
+    /// SFSpeechRecognizer delivers its final result immediately instead of waiting
+    /// for its own slower endpointing. The next task starts automatically.
+    public func finishUtterance() {
+        queue.async { [weak self] in
+            guard let self, self.running, !self.deliveredFinalForTask, !self.pendingFinalize, self.request != nil else { return }
+            self.endCurrentSegmentLocked()
         }
     }
 
@@ -113,6 +134,8 @@ public final class AppleSpeechRecognizer {
             self.request = nil
             self.lastPartial = ""
             self.deliveredFinalForTask = false
+            self.pendingFinalize = false
+            self.pendingAudio.removeAll()
             self.errorStreak = 0
             self.callbacks = nil
         }
@@ -195,12 +218,18 @@ public final class AppleSpeechRecognizer {
         request = req
         lastPartial = ""
         deliveredFinalForTask = false
+        pendingFinalize = false
         taskSerial += 1
         let serial = taskSerial
         task = recognizer.recognitionTask(with: req) { [weak self] result, error in
             self?.queue.async { [weak self] in
                 self?.handleResultLocked(result: result, error: error, serial: serial)
             }
+        }
+        if !pendingAudio.isEmpty {
+            let carried = pendingAudio
+            pendingAudio.removeAll()
+            feedLocked(carried, to: req)
         }
     }
 
@@ -218,7 +247,8 @@ public final class AppleSpeechRecognizer {
     }
 
     private func endCurrentSegmentLocked() {
-        guard running, let req = request, !deliveredFinalForTask else { return }
+        guard running, let req = request, !deliveredFinalForTask, !pendingFinalize else { return }
+        pendingFinalize = true
         req.endAudio()
         let fallback = DispatchWorkItem { [weak self] in
             guard let self, self.running else { return }

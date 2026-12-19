@@ -1110,6 +1110,8 @@ public final class AgentSession: @unchecked Sendable {
 
         // Idle proactive screen watch: only when Live is ON and not paused by Esc.
         guard ag.proactiveScreenWatch, liveOnSnapshot, !watchPausedByEscape else { return }
+        // Let the desktop settle right after launch/reset before spending an LLM call on it.
+        if (now - t0) < 3.0 { return }
 
         // Adaptive idle backoff + silent zero-LLM history archiving after repeated noops.
         if consecutiveWatchNoops >= 6 {

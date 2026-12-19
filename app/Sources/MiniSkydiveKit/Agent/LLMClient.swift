@@ -203,27 +203,52 @@ public final class UnifiedDualModeLLM: @unchecked Sendable {
 
     // MARK: Payload builders (public for tests)
 
-    public func buildFastActionPayload(messages: [[String: Any]]) -> [String: Any] {
-        var templateKwargs: [String: Any] = ["enable_thinking": false]
-        if cfg.dialect.lowercased() == "deepseek" {
-            templateKwargs["thinking_mode"] = "chat"
+    /// Wire flavor of the configured OpenAI-compatible endpoint. Different servers
+    /// control hidden reasoning with different request fields, and sending the wrong
+    /// one means thinking stays enabled on every "fast action" turn (3-8s TTFT).
+    private enum EndpointFlavor {
+        case ark            // Volcengine Ark / Doubao Seed (`thinking` object)
+        case vllmCompatible // local vLLM / SGLang (`chat_template_kwargs`)
+        case generic        // other OpenAI-compatible providers
+    }
+
+    private var endpointFlavor: EndpointFlavor {
+        let host = (URL(string: cfg.baseURL)?.host ?? "").lowercased()
+        if host.contains("volces.com") || host.contains("volcengine") || host.contains("byteplus") || host.contains("modelark") {
+            return .ark
         }
-        return [
+        if host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]" {
+            return .vllmCompatible
+        }
+        return .generic
+    }
+
+    public func buildFastActionPayload(messages: [[String: Any]]) -> [String: Any] {
+        var payload: [String: Any] = [
             "model": cfg.model,
             "messages": messages,
             "stream": true,
             "stream_options": ["include_usage": true],
             "max_tokens": cfg.actionMaxTokens,
             "temperature": 0.1,
-            "chat_template_kwargs": templateKwargs,
         ]
+        switch endpointFlavor {
+        case .ark:
+            // Doubao Seed defaults to deep thinking. Fast actions must answer immediately.
+            payload["thinking"] = ["type": "disabled"]
+        case .vllmCompatible:
+            var templateKwargs: [String: Any] = ["enable_thinking": false]
+            if cfg.dialect.lowercased() == "deepseek" {
+                templateKwargs["thinking_mode"] = "chat"
+            }
+            payload["chat_template_kwargs"] = templateKwargs
+        case .generic:
+            break
+        }
+        return payload
     }
 
     public func buildLowReflectPayload(messages: [[String: Any]]) -> [String: Any] {
-        var templateKwargs: [String: Any] = [
-            "enable_thinking": true,
-            "reasoning_effort": cfg.reflectReasoningEffort,
-        ]
         var payload: [String: Any] = [
             "model": cfg.model,
             "messages": messages,
@@ -231,12 +256,22 @@ public final class UnifiedDualModeLLM: @unchecked Sendable {
             "temperature": 0.2,
             "max_tokens": cfg.reflectMaxTokens,
             "response_format": ["type": "json_object"],
-            "chat_template_kwargs": templateKwargs,
         ]
-        if cfg.dialect.lowercased() == "deepseek" {
-            templateKwargs["thinking_mode"] = "thinking"
+        switch endpointFlavor {
+        case .ark:
+            // A verifier decision is short JSON; disabling hidden thinking keeps
+            // stuck-task recovery under ~1s instead of 5-10s.
+            payload["thinking"] = ["type": "disabled"]
+        case .vllmCompatible:
+            var templateKwargs: [String: Any] = [
+                "enable_thinking": true,
+                "reasoning_effort": cfg.reflectReasoningEffort,
+            ]
+            if cfg.dialect.lowercased() == "deepseek" {
+                templateKwargs["thinking_mode"] = "thinking"
+            }
             payload["chat_template_kwargs"] = templateKwargs
-        } else {
+        case .generic:
             payload["reasoning_effort"] = cfg.reflectReasoningEffort
         }
         return payload
@@ -328,6 +363,91 @@ public final class UnifiedDualModeLLM: @unchecked Sendable {
         return (outMsgs, newlySent)
     }
 
+    // MARK: History image pruning (endpoints without prefix caching)
+
+    /// Ark and most hosted OpenAI-compatible endpoints do not reuse KV cache across turns,
+    /// so re-uploading every historical screenshot makes prefill grow linearly (seconds per
+    /// step). Keep screenshots only on the current turn (at most the latest two) and replace
+    /// older ones with a tiny marker; the text action history stays intact. Local vLLM/SGLang
+    /// endpoints keep full image history to preserve 100% prefix-cache hits.
+    private func pruneHistoricalImages(_ messages: [[String: Any]]) -> [[String: Any]] {
+        guard endpointFlavor != .vllmCompatible, messages.count > 1 else { return messages }
+        // Hosted endpoints also re-prefill old text each turn, so keep only a recent
+        // window of exchanges (enough for the current task thread) plus the system prompt.
+        var source = messages
+        let maxWindow = 9
+        if messages.count > maxWindow + 1 {
+            let system = messages.first.flatMap { ($0["role"] as? String) == "system" ? $0 : nil }
+            var tail = Array(messages.suffix(maxWindow))
+            while let first = tail.first, (first["role"] as? String) != "user", !tail.isEmpty {
+                tail.removeFirst()
+            }
+            source = (system.map { [$0] } ?? []) + tail
+        }
+        var out = source
+        // Older turns: drop every screenshot.
+        for i in 0..<(source.count - 1) {
+            guard let content = source[i]["content"] as? [Any] else { continue }
+            var omitted = 0
+            var parts: [Any] = []
+            parts.reserveCapacity(content.count)
+            for part in content {
+                if let d = part as? [String: Any], (d["type"] as? String) == "image_url" {
+                    omitted += 1
+                } else {
+                    parts.append(part)
+                }
+            }
+            guard omitted > 0 else { continue }
+            parts.append([
+                "type": "text",
+                "text": "[\(omitted) earlier screenshot(s) omitted; rely on the action history and the latest screenshot]",
+            ])
+            var updated = source[i]
+            updated["content"] = parts
+            out[i] = updated
+        }
+        // Current turn: keep at most the newest two screenshots (current + previous motion frame).
+        let last = source.count - 1
+        if let content = source[last]["content"] as? [Any] {
+            let imageIdxs = content.indices.filter { idx in
+                (content[idx] as? [String: Any])?["type"] as? String == "image_url"
+            }
+            if imageIdxs.count > 2 {
+                let keep = Set(imageIdxs.suffix(2))
+                var parts: [Any] = []
+                var omitted = 0
+                for (idx, part) in content.enumerated() {
+                    if imageIdxs.contains(idx), !keep.contains(idx) {
+                        omitted += 1
+                    } else {
+                        parts.append(part)
+                    }
+                }
+                if omitted > 0 {
+                    parts.append([
+                        "type": "text",
+                        "text": "[\(omitted) earlier motion frame(s) omitted; the last attached image is the current screen]",
+                    ])
+                    var updated = source[last]
+                    updated["content"] = parts
+                    out[last] = updated
+                }
+            }
+        }
+        return out
+    }
+
+    /// Hosted endpoints without prefix caching get only the system prompt of the active mode.
+    private func withModeSystemPrompt(_ messages: [[String: Any]], prompt: String) -> [[String: Any]] {
+        guard endpointFlavor != .vllmCompatible, let first = messages.first, (first["role"] as? String) == "system" else {
+            return messages
+        }
+        var out = messages
+        out[0] = ["role": "system", "content": prompt]
+        return out
+    }
+
     // MARK: Fast action streaming
 
     public func streamFastAction(messages: [[String: Any]]) -> AsyncThrowingStream<String, Error> {
@@ -354,8 +474,10 @@ public final class UnifiedDualModeLLM: @unchecked Sendable {
         let t0 = Self.nowNanos()
 
         var forceKeys: Set<String>? = nil
+        let modeMessages = withModeSystemPrompt(messages, prompt: AgentPrompts.fastSystemPrompt)
+        let prunedMessages = pruneHistoricalImages(modeMessages)
         attempts: for attempt in 0..<2 {
-            let (wireMsgs, newlySent) = compressImages(messages, forceUploadKeys: forceKeys)
+            let (wireMsgs, newlySent) = compressImages(prunedMessages, forceUploadKeys: forceKeys)
             let payload = buildFastActionPayload(messages: wireMsgs)
             let request = try makeChatRequest(payload: payload)
             let (bytes, response) = try await session.bytes(for: request)
@@ -425,9 +547,11 @@ public final class UnifiedDualModeLLM: @unchecked Sendable {
         var bodyData = Data()
         var wireMsgs = messages
         var newlySent: [String] = []
+        let modeMessages = withModeSystemPrompt(messages, prompt: AgentPrompts.reflectSystemPrompt)
+        let prunedMessages = pruneHistoricalImages(modeMessages)
 
         for attempt in 0..<2 {
-            let (compressed, sent) = compressImages(messages, forceUploadKeys: forceKeys)
+            let (compressed, sent) = compressImages(prunedMessages, forceUploadKeys: forceKeys)
             wireMsgs = compressed
             newlySent = sent
             let payload = buildLowReflectPayload(messages: compressed)
@@ -533,7 +657,8 @@ public final class UnifiedDualModeLLM: @unchecked Sendable {
         if reqMsgs.isEmpty || (reqMsgs.last?["role"] as? String) != "user" {
             reqMsgs.append(["role": "user", "content": "[PREFILL]"])
         }
-        let (compressed, newlySent) = compressImages(reqMsgs)
+        let fastMode = withModeSystemPrompt(reqMsgs, prompt: AgentPrompts.fastSystemPrompt)
+        let (compressed, newlySent) = compressImages(pruneHistoricalImages(fastMode))
 
         var fastPayload = buildFastActionPayload(messages: compressed)
         fastPayload["stream"] = false
@@ -541,7 +666,7 @@ public final class UnifiedDualModeLLM: @unchecked Sendable {
         fastPayload["max_tokens"] = 1
 
         let t0 = Self.nowNanos()
-        if cfg.dialect.lowercased() == "deepseek" {
+        if endpointFlavor == .vllmCompatible && cfg.dialect.lowercased() == "deepseek" {
             var slowPayload = buildLowReflectPayload(messages: compressed)
             slowPayload["response_format"] = nil
             slowPayload["max_tokens"] = 1

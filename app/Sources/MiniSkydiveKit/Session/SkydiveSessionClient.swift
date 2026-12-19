@@ -39,6 +39,10 @@ public final class SkydiveSessionClient: NSObject, @unchecked Sendable {
     private var includeOwnWindows: Bool = false
     private var isStopped: Bool = true
     private var lastLevelReportTime: CFAbsoluteTime = 0
+    // Local energy endpointing for the Apple speech recognizer (finalize fast on silence)
+    private var asrVadSpeaking = false
+    private var asrVadSpeechStart: CFAbsoluteTime = 0
+    private var asrVadSilenceStart: CFAbsoluteTime = 0
 
     /// Normalize legacy local/system aliases to the Apple-native mode name.
     public static func normalizedASRMode(_ raw: String) -> String {
@@ -293,6 +297,7 @@ public final class SkydiveSessionClient: NSObject, @unchecked Sendable {
             if Self.isAppleASRMode(mode) {
                 // Apple Speech Framework recognizes locally in-app; no PCM needs to leave the process.
                 self.speechRecognizer.append(pcmData: pcmData)
+                self.feedAppleASREndpointing(pcmData)
             } else {
                 liveSession.handleAudioChunk(pcmData)
             }
@@ -305,6 +310,56 @@ public final class SkydiveSessionClient: NSObject, @unchecked Sendable {
         screenCapture.onError = { msg in
             NSLog("MiniSkydive ScreenCaptureKit 错误：%@", msg)
         }
+    }
+
+    /// Energy VAD over 24 kHz PCM16 mic chunks: when the user has been silent for
+    /// ~380 ms after speaking, finalize the Apple speech utterance immediately.
+    private func feedAppleASREndpointing(_ pcmData: Data) {
+        let db = Self.pcmDbfs16(pcmData)
+        let now = CFAbsoluteTimeGetCurrent()
+        stateLock.lock()
+        let armed = wantLive && !isStopped && !micCapture.isMuted && Self.isAppleASRMode(_asrMode)
+        var fire = false
+        if armed {
+            if db >= -42.0 {
+                if !asrVadSpeaking {
+                    asrVadSpeaking = true
+                    asrVadSpeechStart = now
+                }
+                asrVadSilenceStart = 0
+            } else if asrVadSpeaking {
+                if asrVadSilenceStart == 0 { asrVadSilenceStart = now }
+                if now - asrVadSilenceStart >= 0.38, now - asrVadSpeechStart >= 0.08 {
+                    asrVadSpeaking = false
+                    asrVadSilenceStart = 0
+                    fire = true
+                }
+            }
+        } else {
+            asrVadSpeaking = false
+            asrVadSilenceStart = 0
+        }
+        stateLock.unlock()
+        if fire {
+            speechRecognizer.finishUtterance()
+        }
+    }
+
+    private static func pcmDbfs16(_ data: Data) -> Double {
+        let sampleCount = data.count / 2
+        guard sampleCount > 0 else { return -120.0 }
+        var sumSquares = 0.0
+        data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            let n = min(sampleCount, raw.count / 2)
+            for i in 0..<n {
+                let bits = UInt16(bytes[i * 2]) | (UInt16(bytes[i * 2 + 1]) << 8)
+                let v = Double(Int16(bitPattern: bits)) / 32768.0
+                sumSquares += v * v
+            }
+        }
+        let rms = (sumSquares / Double(sampleCount)).squareRoot()
+        return 20.0 * log10(max(rms, 1e-6))
     }
 
     private func startAppleSpeechRecognition() {

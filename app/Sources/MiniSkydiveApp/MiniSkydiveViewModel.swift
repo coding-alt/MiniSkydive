@@ -89,8 +89,10 @@ final class MiniSkydiveViewModel: ObservableObject {
         self.asrMode = SkydiveSessionClient.normalizedASRMode(defaults.string(forKey: "ms.saved.asrMode") ?? "apple")
         self.asrEndpoint = defaults.string(forKey: "ms.saved.asrEndpoint") ?? "https://api.siliconflow.cn/v1/audio/transcriptions"
         self.asrModel = defaults.string(forKey: "ms.saved.asrModel") ?? "FunAudioLLM/SenseVoiceSmall"
-        self.hasSavedLLMToken = KeychainStore.load(account: llmKeyAccount) != nil
-        self.hasSavedASRToken = KeychainStore.load(account: asrKeyAccount) != nil
+        // Resolve credentials through the single settings loader (env override or Keychain).
+        let bootSettings = LocalAgentConfigStore.loadSettings(defaults: defaults)
+        self.hasSavedLLMToken = !(bootSettings.llmToken ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        self.hasSavedASRToken = !(bootSettings.asrToken ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
         self.session = SkydiveSessionClient()
         self.session.delegate = self

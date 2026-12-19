@@ -204,6 +204,16 @@ public enum ActionParser {
             .replacingOccurrences(of: "\\\\", with: "\\")
     }
 
+    /// Parse an accessibility element id like `#12` (trailing punctuation tolerated).
+    static func parseElementTag(_ raw: String) -> Int? {
+        var t = trimWS(raw)
+        guard t.hasPrefix("#") else { return nil }
+        t.removeFirst()
+        let digits = t.prefix { $0.isNumber }
+        guard !digits.isEmpty, let n = Int(digits), n > 0, n <= 9999 else { return nil }
+        return n
+    }
+
     // MARK: - Coordinate parsing
 
     private static func clamp(_ raw: String) throws -> Int {
@@ -516,6 +526,117 @@ public enum ActionParser {
 
     // MARK: - Single-line action parsing
 
+    /// Normalize comma / parenthesis separated coordinate tokens into plain numbers.
+    private static func expandCoordinateTokens(_ tokens: [String]) -> [String] {
+        var out: [String] = []
+        let trimSet = CharacterSet(charactersIn: "()[]{}")
+        for tok in tokens {
+            let cleaned = tok.trimmingCharacters(in: trimSet)
+            if cleaned.contains(",") || cleaned.contains("，") || cleaned.contains(";") {
+                let pieces = cleaned.split(whereSeparator: { $0 == "," || $0 == "，" || $0 == ";" })
+                for piece in pieces {
+                    let t = trimWS(String(piece)).trimmingCharacters(in: trimSet)
+                    if !t.isEmpty { out.append(t) }
+                }
+                if pieces.count > 0 { continue }
+            }
+            let t = cleaned.isEmpty ? tok : cleaned
+            if !t.isEmpty { out.append(t) }
+        }
+        return out
+    }
+
+    /// Parse one string argument: handles a properly quoted literal even when another command
+    /// follows on the same line (`say "ok" done "finished"`), returning the unquoted value and
+    /// the trimmed remainder. Unquoted input keeps the legacy whole-body behavior.
+    private static func splitQuotedArgument(_ body: String) -> (value: String, remainder: String) {
+        let t = trimWS(body)
+        guard let quote = t.first, quote == "\"" || quote == "'" else { return (unquote(t), "") }
+        var out = ""
+        var i = t.index(after: t.startIndex)
+        var escaped = false
+        while i < t.endIndex {
+            let ch = t[i]
+            if escaped {
+                switch ch {
+                case "n": out.append("\n")
+                case "t": out.append("\t")
+                default: out.append(ch)
+                }
+                escaped = false
+            } else if ch == "\\" {
+                escaped = true
+            } else if ch == quote {
+                let rem = trimWS(String(t[t.index(after: i)...]))
+                return (out, rem)
+            } else {
+                out.append(ch)
+            }
+            i = t.index(after: i)
+        }
+        return (unquote(t), "")
+    }
+
+    private static func quoteArgument(_ s: String) -> String {
+        var out = "\""
+        for ch in s {
+            switch ch {
+            case "\\": out += "\\\\"
+            case "\"": out += "\\\""
+            case "\n": out += "\\n"
+            case "\t": out += "\\t"
+            default: out.append(ch)
+            }
+        }
+        out += "\""
+        return out
+    }
+
+    private static let inlineContinuationVerbs: Set<String> = [
+        "say", "reply", "answer", "popup", "speak", "done", "type", "open_app", "open_url",
+        "escalate", "plan", "click", "double_click", "right_click", "move", "drag", "scroll",
+        "press", "hotkey", "wait", "noop", "focus",
+    ]
+
+    private static func isCommandStart(_ text: String) -> Bool {
+        guard let first = splitWhitespaceMax1(text).first else { return false }
+        let v = first.lowercased()
+        if inlineContinuationVerbs.contains(v) { return true }
+        if v.hasPrefix("press") || v.hasPrefix("click") { return true }
+        return false
+    }
+
+    /// Split two commands accidentally emitted on one line, e.g. `say "hi" done "ok"`.
+    /// Streaming calls each returned line through `parseActionLine`, so separate lines run separately.
+    public static func splitInlineCommands(_ rawLine: String) -> [String] {
+        let line = cleanLine(rawLine)
+        guard !line.isEmpty else { return [] }
+        var out: [String] = []
+        var current = line
+        var guardCount = 0
+        while !current.isEmpty, guardCount < 4 {
+            guardCount += 1
+            let parts = splitWhitespaceMax1(current)
+            guard parts.count == 2 else { out.append(current); break }
+            let verb = parts[0].lowercased()
+            guard stringVerbs.contains(verb) else { out.append(current); break }
+            if verb == "type", parts[1].hasPrefix("#") {
+                let sub = splitWhitespaceMax1(parts[1])
+                guard sub.count == 2 else { out.append(current); break }
+                let (val, rem) = splitQuotedArgument(sub[1])
+                if rem.isEmpty || !isCommandStart(rem) { out.append(current); break }
+                out.append("type \(sub[0]) \(quoteArgument(val))")
+                current = rem
+                continue
+            }
+            let (val, rem) = splitQuotedArgument(parts[1])
+            if rem.isEmpty || !isCommandStart(rem) { out.append(current); break }
+            out.append("\(parts[0]) \(quoteArgument(val))")
+            current = rem
+        }
+        return out
+    }
+
     public static func parseActionLine(_ rawLine: String) -> ActionCommand? {
         let line = cleanLine(rawLine)
         if line.isEmpty || line.hasPrefix("#") || line.hasPrefix("```") { return nil }
@@ -533,6 +654,21 @@ public enum ActionParser {
         let parts = splitWhitespaceMax1(line)
         if let firstPart = parts.first {
             let firstVerb = firstPart.lowercased()
+            let firstBody = parts.count == 2 ? trimWS(parts[1]) : ""
+            // Accessibility element commands: `press #N`, `click #N`, `focus #N`, `type #N "text"`.
+            if firstBody.hasPrefix("#") {
+                if firstVerb == "type" || (stringVerbs.contains(firstVerb) && firstVerb == "type") {
+                    let sub = splitWhitespaceMax1(firstBody)
+                    if let tag = sub.first, let n = parseElementTag(tag) {
+                        let rawText = sub.count > 1 ? splitQuotedArgument(sub[1]).value : ""
+                        return ActionCommand(verb: "type_el", args: ["n": n, "text": rawText], raw: line)
+                    }
+                } else if firstVerb == "press" || firstVerb == "click" || firstVerb == "focus" {
+                    if let n = parseElementTag(firstBody) {
+                        return ActionCommand(verb: firstVerb == "focus" ? "focus_el" : "press_el", args: ["n": n], raw: line)
+                    }
+                }
+            }
             let overlayVerb = overlayAliases[firstVerb] ?? firstVerb
             if overlayOptions[overlayVerb] != nil {
                 let body = parts.count == 2 ? parts[1] : ""
@@ -552,7 +688,7 @@ public enum ActionParser {
                 }
             }
             if stringVerbs.contains(firstVerb) && parts.count == 2 {
-                let text = unquote(parts[1])
+                let text = splitQuotedArgument(parts[1]).value
                 if !text.isEmpty {
                     let normVerb: String
                     if ["say", "reply", "answer", "popup", "speak"].contains(firstVerb) {
@@ -571,19 +707,22 @@ public enum ActionParser {
         guard let tokens = shlexSplit(line), !tokens.isEmpty else { return nil }
         let verb = tokens[0].lowercased()
         let rest = Array(tokens.dropFirst())
+        // Tolerate `click 342,380`, `click (342, 380)` and `click 342, 380` in addition to space-separated coordinates.
+        let cr = expandCoordinateTokens(rest)
 
         do {
-            if (verb == "move" || verb == "click" || verb == "double_click" || verb == "right_click") && rest.count >= 2 {
-                let (x, y) = try parseXY(rest[0], rest[1])
+            if (verb == "move" || verb == "click" || verb == "double_click" || verb == "right_click") && cr.count >= 2 {
+                let (x, y) = try parseXY(cr[0], cr[1])
                 var args: [String: Any] = ["x": x, "y": y]
-                if verb == "click" && rest.count >= 3 {
-                    args["button"] = rest[2].lowercased()
+                let remaining = Array(cr.dropFirst(2))
+                if verb == "click", let btn = remaining.first(where: { ["left", "right", "middle"].contains($0.lowercased()) }) {
+                    args["button"] = btn.lowercased()
                 }
                 return ActionCommand(verb: verb, args: args, raw: line)
             }
-            if verb == "drag" && rest.count >= 4 {
-                let (x1, y1) = try parseXY(rest[0], rest[1])
-                let (x2, y2) = try parseXY(rest[2], rest[3])
+            if verb == "drag" && cr.count >= 4 {
+                let (x1, y1) = try parseXY(cr[0], cr[1])
+                let (x2, y2) = try parseXY(cr[2], cr[3])
                 return ActionCommand(
                     verb: "drag",
                     args: ["x1": x1, "y1": y1, "x2": x2, "y2": y2],
@@ -660,14 +799,14 @@ public enum ActionParser {
                     )
                 }
             }
-            if (verb == "mouse_down" || verb == "mouse_up") && rest.count >= 2 {
-                let (x, y) = try parseXY(rest[0], rest[1])
+            if (verb == "mouse_down" || verb == "mouse_up") && cr.count >= 2 {
+                let (x, y) = try parseXY(cr[0], cr[1])
                 return ActionCommand(verb: verb, args: ["x": x, "y": y], raw: line)
             }
-            if verb == "scroll" && rest.count >= 4 {
-                let (x, y) = try parseXY(rest[0], rest[1])
-                let dx = try roundedInt(try pyFloat(stripXYChars(rest[2])))
-                let dy = try roundedInt(try pyFloat(stripXYChars(rest[3])))
+            if verb == "scroll" && cr.count >= 4 {
+                let (x, y) = try parseXY(cr[0], cr[1])
+                let dx = try roundedInt(try pyFloat(stripXYChars(cr[2])))
+                let dy = try roundedInt(try pyFloat(stripXYChars(cr[3])))
                 return ActionCommand(
                     verb: "scroll",
                     args: ["x": x, "y": y, "dx": dx, "dy": dy],
@@ -788,8 +927,10 @@ public final class LineActionParser {
         while let nl = buffer.firstIndex(of: "\n") {
             let line = String(buffer[buffer.startIndex..<nl])
             buffer = String(buffer[buffer.index(after: nl)...])
-            if let cmd = ActionParser.parseActionLine(line) {
-                out.append(cmd)
+            for piece in ActionParser.splitInlineCommands(line) {
+                if let cmd = ActionParser.parseActionLine(piece) {
+                    out.append(cmd)
+                }
             }
         }
         return out
@@ -800,8 +941,14 @@ public final class LineActionParser {
             buffer = ""
             return []
         }
-        let cmd = ActionParser.parseActionLine(buffer)
+        let pending = buffer
         buffer = ""
-        return cmd.map { [$0] } ?? []
+        var out: [ActionCommand] = []
+        for piece in ActionParser.splitInlineCommands(pending) {
+            if let cmd = ActionParser.parseActionLine(piece) {
+                out.append(cmd)
+            }
+        }
+        return out
     }
 }

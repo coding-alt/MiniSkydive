@@ -149,6 +149,17 @@ public enum AgentConfigDefaults {
     public static let defaultASREndpoint = "https://api.siliconflow.cn/v1/audio/transcriptions"
     public static let defaultASRModel = "FunAudioLLM/SenseVoiceSmall"
 
+    /// Doubao Seed vision models on Volcengine Ark ground targets on a normalized 0-1000
+    /// grid, not raw screenshot pixels. Using pixel coordinates made every click land
+    /// far from the target, so the coordinate space follows the configured provider.
+    public static func defaultCoordinateSpace(forBaseURL baseURL: String) -> String {
+        let host = (URL(string: baseURL.trimmingCharacters(in: .whitespacesAndNewlines))?.host ?? "").lowercased()
+        if host.contains("volces.com") || host.contains("volcengine") || host.contains("byteplus") || host.contains("modelark") {
+            return "norm1000"
+        }
+        return "pixel"
+    }
+
     public static func normalizeASRMode(_ mode: String?) -> String {
         let m = (mode ?? "apple").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if m.isEmpty || appleASRAliases.contains(m) { return "apple" }
@@ -226,19 +237,22 @@ public struct AgentRuntimeSettings: Equatable, Sendable {
         // engine keeps identical VAD, reflection, screen-watch and capture behavior.
         cfg.vad.speechDbfs = -42.0
         cfg.vad.hangoverMs = 300
-        cfg.agent.reflectMode = "always"
-        cfg.agent.postActionSettleMs = 180
+        cfg.agent.reflectMode = "smart"
+        cfg.agent.postActionSettleMs = 80
         cfg.agent.autoCaptureScreen = true
         cfg.agent.proactiveScreenWatch = true
         cfg.agent.thinkFrameIntervalMs = 220
         cfg.agent.watchMaxEdge = 1280
         cfg.agent.jpegQuality = 60
+        cfg.llm.reflectMaxTokens = 1024
+        cfg.llm.reflectReasoningEffort = "low"
         cfg.llm.baseURL = llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? AgentConfigDefaults.defaultLLMBaseURL
             : llmBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         cfg.llm.model = llmModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? AgentConfigDefaults.defaultLLMModel
             : llmModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        cfg.agent.coordSpace = AgentConfigDefaults.defaultCoordinateSpace(forBaseURL: cfg.llm.baseURL)
         cfg.llm.apiKeyValue = (llmToken ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         cfg.llm.apiKeyCleared = cfg.llm.apiKeyValue.isEmpty
         cfg.asr.mode = AgentConfigDefaults.normalizeASRMode(asrMode)

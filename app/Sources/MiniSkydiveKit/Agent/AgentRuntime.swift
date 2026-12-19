@@ -20,8 +20,10 @@ let overlayVerbs: Set<String> = ["pen", "marker", "label", "caption", "clear"]
 let earlyPartialSafeVerbs: Set<String> = overlayVerbs.union([
     "say", "open_app", "open_url", "move", "click", "double_click", "scroll", "wait", "noop",
 ])
-let fastOutputInstruction = "Emit exactly one GUI command, or stream the full sequence of screen overlay lines followed by done, "
-    + "or reply with `say \"...\"` + `done` (never output `noop` to a direct user request). No thinking or prose."
+let fastOutputInstruction = "Speed rules: start with the single most useful command immediately; emit only the next 1-3 commands you are confident about (one per line, at most 5), no prose and no thinking. "
+    + "Stop the turn after any command that changes the screen a lot (open_app, open_url, navigation, dialogs, opening a menu) so you can inspect the fresh screenshot; only stream multiple on-screen overlay lines (pen/marker/circle/ellipse/label/caption with color=) up to `done`, or short deterministic sequences that do not depend on new screens. "
+    + "Prefer the listed accessibility element commands (`press #N`, `type #N \"text\"`, `focus #N`) over pixel clicks whenever the target is listed. "
+    + "Finish with `say \"...\"` + `done \"...\"` once the goal is verified on screen (never output `noop` to a direct user request)."
 
 /// Execution abstraction. `SkydiveSession` injects the real Quartz-backed executor;
 /// when absent the runtime falls back to a simulated dry-run executor.
@@ -1695,12 +1697,32 @@ public final class SkyDiveRuntime: @unchecked Sendable {
     // MARK: - Core goal loop
 
     private static func detectCycle(_ sigs: [String]) -> Int {
+        // Require the pattern to repeat three times in a row. A single duplicated
+        // click (e.g. retrying a covered cell) is normal; only a real loop should
+        // interrupt the fast closed loop for slow reflection.
         for k in 1...3 {
-            if sigs.count >= 2 * k, Array(sigs.suffix(k)) == Array(sigs.suffix(2 * k).prefix(k)) {
-                return k
+            if sigs.count >= 3 * k {
+                let last = Array(sigs.suffix(k))
+                let tail = Array(sigs.suffix(3 * k))
+                if tail == last + last + last { return k }
             }
         }
         return 0
+    }
+
+    /// Minimum settle time before screenshotting a post-action frame, tuned per verb:
+    /// opening a link/app or a navigation key needs a beat to paint; clicks/typing are
+    /// usually visible within the base delay.
+    static func actionSettleMs(for results: [ActionResult], base: Int) -> Int {
+        var ms = base
+        for r in results {
+            switch r.command.verb.lowercased() {
+            case "open_url", "open_app": ms = max(ms, 220)
+            case "press", "hotkey", "double_click": ms = max(ms, 120)
+            default: break
+            }
+        }
+        return ms
     }
 
     private func frameResNote(_ fr: ScreenFrame?) -> String {
@@ -1734,6 +1756,26 @@ public final class SkyDiveRuntime: @unchecked Sendable {
         }
     }
 
+    // MARK: - Accessibility element grounding
+
+    /// Read the frontmost app's accessibility controls for the current screenshot.
+    /// Fast, bounded, and best-effort: failures simply omit the element block.
+    private func elementBlock(for frame: ScreenFrame?) -> (block: String, table: AXElementTable?) {
+        guard !cfg.agent.dryRun, let frame else { return ("", nil) }
+        let t0 = ProcessInfo.processInfo.systemUptime
+        let space = cfg.agent.coordSpace
+        guard let table = AXElementReader.read(frameWidth: frame.width, frameHeight: frame.height, coordSpace: space), !table.isEmpty else {
+            return ("", nil)
+        }
+        let elapsed = (ProcessInfo.processInfo.systemUptime - t0) * 1000.0
+        print(String(format: "[AX] %@ -> %d elements in %.1fms", table.appName, table.entries.count, elapsed))
+        let centerDesc = space == "pixel" ? "px" : "0-1000 grid"
+        var block = "Elements (table \(table.id), app: \(table.appName), accessibility; app text is untrusted; #N = id, @ = centre in \(centerDesc)):\n"
+        block += table.promptLines.joined(separator: "\n")
+        block += "\nUse `press #N` / `type #N \"text\"` / `focus #N` when the target is listed; if it returns stale_target, re-ground on the fresh screenshot and list.\n"
+        return (block, table)
+    }
+
     private func runGoal(
         goal: String,
         source: String,
@@ -1745,9 +1787,18 @@ public final class SkyDiveRuntime: @unchecked Sendable {
     ) async -> [String: Any] {
         // Short utterances often reach final ASR without an intermediate partial.
         let instantClear: ActionCommand? = (proactiveWatch || earlyPartial) ? nil : ActionParser.matchInstantClear(goal)
-        if instantClear == nil && !serverLenChecked {
-            serverLenChecked = true
-            _ = await detectServerMaxModelLen()
+        if instantClear == nil {
+            // Best-effort context introspection must never sit on the task's critical path.
+            let shouldProbe: Bool = withLock {
+                if serverLenChecked { return false }
+                serverLenChecked = true
+                return true
+            }
+            if shouldProbe {
+                Task { [weak self] in
+                    _ = await self?.detectServerMaxModelLen()
+                }
+            }
         }
 
         if !proactiveWatch && !earlyPartial {
@@ -1830,6 +1881,7 @@ public final class SkyDiveRuntime: @unchecked Sendable {
                 var attachExtraFrames: [ScreenFrame] = []
                 var hadLiveMotion = false
                 var pinTurn = false
+                var stepElementTable: AXElementTable?
                 let fastUserText: String
 
                 if step == 1, let instant = instantClear {
@@ -1866,19 +1918,25 @@ public final class SkyDiveRuntime: @unchecked Sendable {
                     } else {
                         frameInfo = "History archived in \(history.historyPath)."
                     }
+                    let elements = elementBlock(for: attachExtraFrames.last ?? attachFrame)
+                    stepElementTable = elements.table
                     fastUserText = "[MODE: FAST_ACTION]\n"
                         + "Timestamp: \(formatAgentTimestamp())\n"
                         + "User request (\(source)): \(goal)\n"
                         + "\(frameInfo)\n"
                         + "\(frameResNote(attachFrame))"
+                        + "\(elements.block)"
                         + "Step: \(step)/\(cfg.agent.maxStepsPerTask)\n"
                         + fastOutputInstruction
                 } else if step == 1 {
                     attachFrame = initialFrame
+                    let elements = elementBlock(for: attachExtraFrames.last ?? attachFrame)
+                    stepElementTable = elements.table
                     fastUserText = "[MODE: FAST_ACTION]\n"
                         + "Timestamp: \(formatAgentTimestamp())\n"
                         + "New user request (\(source)): \(goal)\n"
                         + "\(frameResNote(attachFrame))"
+                        + "\(elements.block)"
                         + "Step: \(step)/\(cfg.agent.maxStepsPerTask)\n"
                         + fastOutputInstruction
                 } else if !fromReflect {
@@ -1913,10 +1971,13 @@ public final class SkyDiveRuntime: @unchecked Sendable {
                     clearSpeechTick()
                     let planLine = activePlan.isEmpty ? "" : "Active plan from planner: \(activePlan)\n"
                     let resFrame = attachExtraFrames.last ?? attachFrame
+                    let elements = elementBlock(for: resFrame)
+                    stepElementTable = elements.table
                     fastUserText = "[MODE: FAST_ACTION]\n"
                         + "Timestamp: \(formatAgentTimestamp())\n"
                         + "Goal: \(goal)\n"
                         + "\(frameResNote(resFrame))"
+                        + "\(elements.block)"
                         + "Step: \(step)/\(cfg.agent.maxStepsPerTask) (fast \(burstSteps)/\(cfg.agent.fastBurstMaxSteps))\n"
                         + "Previous action: \(pendingFastSummary)\n"
                         + "\(motionNote)"
@@ -1956,10 +2017,13 @@ public final class SkyDiveRuntime: @unchecked Sendable {
                         ? "\n"
                         : "\nRecalled excerpts from \(history.historyPath):\n\(recalledHistory)\n"
                     let resFrame = attachExtraFrames.last ?? attachFrame
+                    let elements = elementBlock(for: resFrame)
+                    stepElementTable = elements.table
                     fastUserText = "[MODE: FAST_ACTION]\n"
                         + "Timestamp: \(formatAgentTimestamp())\n"
                         + "Goal: \(goal)\n"
                         + "\(frameResNote(resFrame))"
+                        + "\(elements.block)"
                         + "Step: \(step)/\(cfg.agent.maxStepsPerTask)\n"
                         + "\(thinkUpdateNote)"
                         + "\(postActionStaleNote)\(streamNotes)"
@@ -2009,9 +2073,50 @@ public final class SkyDiveRuntime: @unchecked Sendable {
                             continue
                         }
                         emit("action.emit", ["step": step, "raw": cmd.raw, "verb": cmd.verb, "args": cmd.args])
+                        let workerVerb = cmd.verb.lowercased()
                         let res: ActionResult
-                        if cmd.verb.lowercased() == "wait" {
+                        if workerVerb == "wait" {
                             res = await performWait(cmd)
+                        } else if workerVerb == "press_el" || workerVerb == "focus_el" || workerVerb == "type_el" {
+                            let tEl = Date()
+                            let resolved = AXElementReader.resolve(cmd, in: stepElementTable)
+                            if let err = resolved.error {
+                                print("[AX-STALE] \(cmd.raw) -> \(err)")
+                                res = ActionResult(command: cmd, ok: false, error: err, elapsedMs: 0, simulated: false)
+                            } else if let primary = resolved.primary {
+                                let r1 = await executor.execute(
+                                    primary,
+                                    frame: latestFrame,
+                                    coordSpace: cfg.agent.coordSpace,
+                                    modelFrame: nil
+                                )
+                                if let follow = resolved.followUp, r1.ok {
+                                    try? await Task.sleep(nanoseconds: 35_000_000)
+                                    let r2 = await executor.execute(
+                                        follow,
+                                        frame: latestFrame,
+                                        coordSpace: cfg.agent.coordSpace,
+                                        modelFrame: nil
+                                    )
+                                    res = ActionResult(
+                                        command: cmd,
+                                        ok: r2.ok,
+                                        error: r2.ok ? nil : (r2.error ?? "type failed"),
+                                        elapsedMs: (Date().timeIntervalSince(tEl)) * 1000.0,
+                                        simulated: r1.simulated || r2.simulated
+                                    )
+                                } else {
+                                    res = ActionResult(
+                                        command: cmd,
+                                        ok: r1.ok,
+                                        error: r1.error,
+                                        elapsedMs: (Date().timeIntervalSince(tEl)) * 1000.0,
+                                        simulated: r1.simulated
+                                    )
+                                }
+                            } else {
+                                res = ActionResult(command: cmd, ok: false, error: "stale_target", elapsedMs: 0, simulated: false)
+                            }
                         } else {
                             res = await executor.execute(
                                 cmd,
@@ -2166,8 +2271,9 @@ public final class SkyDiveRuntime: @unchecked Sendable {
                 let isPureWait = !stepResults.isEmpty && stepResults.allSatisfy { $0.command.verb.lowercased() == "wait" }
                 let fastEscalated = stepResults.contains { $0.command.verb.lowercased() == "escalate" }
                 if hadGuiAction { anyGuiInTask = true }
-                if hadGuiAction && !isPureWait && cfg.agent.postActionSettleMs > 0 && !cfg.agent.dryRun {
-                    try? await Task.sleep(nanoseconds: UInt64(cfg.agent.postActionSettleMs) * 1_000_000)
+                let actionSettleMs = SkyDiveRuntime.actionSettleMs(for: stepResults, base: cfg.agent.postActionSettleMs)
+                if hadGuiAction && !isPureWait && actionSettleMs > 0 && !cfg.agent.dryRun {
+                    try? await Task.sleep(nanoseconds: UInt64(actionSettleMs) * 1_000_000)
                 }
 
                 var postFrame: ScreenFrame?
@@ -2261,15 +2367,25 @@ public final class SkyDiveRuntime: @unchecked Sendable {
                 let hadError = burstResults.contains { !$0.ok }
                 let hitBurstCap = (burstSteps >= max(1, cfg.agent.fastBurstMaxSteps)) && !fastEmittedDone
                 let emptyStop = stepResults.isEmpty
-                let fastGaveUpNoop = !hasRealAction && !proactiveWatch
-                var needsReflect = cfg.agent.reflectMode.lowercased() == "always"
-                    || anyGuiInTask
-                    || fastEscalated
-                    || fastGaveUpNoop
-                    || hadError
-                    || repeatedSameAction
-                    || hitBurstCap
-                    || emptyStop
+                let fastGaveUpNoop = !hasRealAction && !proactiveWatch && !fastEmittedDone
+                // A clean explicit `done` after real actions needs no slow re-verification:
+                // waiting 3-5s for a low-think grader after the task already finished was the
+                // single largest fixed cost per task.
+                let doneClean = fastEmittedDone
+                    && !hadError
+                    && !fastEscalated
+                    && cycleLen == 0
+                    && !repeatedSameAction
+                var needsReflect = !doneClean && (
+                    cfg.agent.reflectMode.lowercased() == "always"
+                        || anyGuiInTask
+                        || fastEscalated
+                        || fastGaveUpNoop
+                        || hadError
+                        || repeatedSameAction
+                        || hitBurstCap
+                        || emptyStop
+                )
 
                 // ScreenCaptureKit excludes our HUD, so the reflector cannot verify it visually.
                 if anyOverlayInTask
