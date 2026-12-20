@@ -10,6 +10,7 @@ public protocol SkydiveSessionDelegate: AnyObject {
     func sessionDidUpdateVoiceActivity(speaking: Bool)
     func sessionDidReceiveTranscript(_ text: String, final: Bool)
     func sessionDidReceiveReply(_ text: String)
+    func sessionDidUpdateActivityNote(_ text: String?)
     func sessionDidReceiveInk(_ instruction: InkDrawInstruction)
     func sessionDidUpdateTask(_ task: TaskRecord)
     func sessionDidExecuteClick(atDisplayPoint point: CGPoint)
@@ -480,6 +481,10 @@ public final class SkydiveSessionClient: NSObject, @unchecked Sendable {
             if !text.isEmpty {
                 notifyMain { $0.sessionDidReceiveReply(text) }
             }
+
+        case "status.note":
+            let text = (d["text"] as? String)
+            notifyMain { $0.sessionDidUpdateActivityNote(text) }
 
         case "ink.draw":
             if let instruction = Self.parseInkInstruction(from: d) {

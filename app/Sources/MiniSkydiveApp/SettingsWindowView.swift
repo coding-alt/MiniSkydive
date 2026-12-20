@@ -228,7 +228,6 @@ struct SettingsWindowView: View {
         Form {
             Section {
                 Toggle("允许 MiniSkydive 操作电脑", isOn: $vm.driveMode)
-                Toggle("在屏幕底部显示回复字幕", isOn: $vm.routeRepliesToCaptions)
             } header: {
                 Text("使用方式")
             } footer: {

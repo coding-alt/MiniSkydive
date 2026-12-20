@@ -96,7 +96,7 @@ public struct ASRConfig: Codable, Equatable, Sendable {
 }
 
 public struct AgentBehaviorConfig: Codable, Equatable, Sendable {
-    public var maxStepsPerTask: Int = 36
+    public var maxStepsPerTask: Int = 16
     public var fastBurstMaxSteps: Int = 12
     public var reflectMode: String = "smart"
     public var coordSpace: String = "pixel"
@@ -240,7 +240,8 @@ public struct AgentRuntimeSettings: Equatable, Sendable {
         cfg.vad.speechDbfs = -42.0
         cfg.vad.hangoverMs = 300
         cfg.agent.reflectMode = "smart"
-        cfg.agent.postActionSettleMs = 80
+        cfg.agent.maxStepsPerTask = 16
+        cfg.agent.postActionSettleMs = 60
         cfg.agent.autoCaptureScreen = true
         cfg.agent.proactiveScreenWatch = true
         cfg.agent.thinkFrameIntervalMs = 220

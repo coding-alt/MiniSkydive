@@ -1395,7 +1395,7 @@ final class SessionActionExecutor: AgentActionExecuting, @unchecked Sendable {
         if verb == "open_app" {
             let appName = cmd.string("text").trimmingCharacters(in: .whitespacesAndNewlines)
             print("[APP] open_app \(appName)")
-            session.emit("say", ["text": "正在打开 \(appName)"])
+            session.emit("status.note", ["text": "正在打开 \(appName)…"])
             if dryRun {
                 return ActionResult(command: cmd, ok: true, elapsedMs: elapsedMs(), simulated: true)
             }
@@ -1406,7 +1406,7 @@ final class SessionActionExecutor: AgentActionExecuting, @unchecked Sendable {
             let url = cmd.string("text").trimmingCharacters(in: .whitespacesAndNewlines)
             print("[URL] open_url \(url)")
             let shown = String(url.prefix(60))
-            session.emit("say", ["text": "正在打开链接 \(shown)"])
+            session.emit("status.note", ["text": "正在打开页面…"])
             if dryRun {
                 return ActionResult(command: cmd, ok: true, elapsedMs: elapsedMs(), simulated: true)
             }

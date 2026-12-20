@@ -31,6 +31,8 @@ final class MiniSkydiveViewModel: ObservableObject {
     @Published var micLevel: Float = 0
     @Published var draftText: String = ""
     @Published var bubble: LiveBubble? = nil
+    /// Small transient operation status ("正在打开页面…"), kept separate from the answer card.
+    @Published var activityNote: String? = nil
     @Published var tasks: [TaskRecord] = []
     @Published var activeTask: TaskRecord? = nil
 
@@ -48,13 +50,6 @@ final class MiniSkydiveViewModel: ObservableObject {
             overlay.setVisibleToCapture(letModelSeeOwnWindow)
         }
     }
-    @Published var routeRepliesToCaptions: Bool {
-        didSet {
-            defaults.set(routeRepliesToCaptions, forKey: "ms.routeCaptions")
-            overlay.model.routeRepliesToCaptions = routeRepliesToCaptions
-        }
-    }
-
     // Vision LLM + ASR API config
     @Published var llmBaseURL: String = ""
     @Published var llmModel: String = ""
@@ -77,13 +72,13 @@ final class MiniSkydiveViewModel: ObservableObject {
     @Published var hasSpeechPermission: Bool = false
 
     private var bubbleDismissWork: DispatchWorkItem?
+    private var activityNoteWork: DispatchWorkItem?
     private var cancellables = Set<AnyCancellable>()
     var onToggleBarRequested: (() -> Void)?
 
     init() {
         self.driveMode = defaults.object(forKey: "ms.driveMode") == nil ? true : defaults.bool(forKey: "ms.driveMode")
         self.letModelSeeOwnWindow = defaults.bool(forKey: "ms.seeOwnWindow")
-        self.routeRepliesToCaptions = defaults.bool(forKey: "ms.routeCaptions")
         self.llmBaseURL = defaults.string(forKey: "ms.saved.llmBaseURL") ?? ""
         self.llmModel = defaults.string(forKey: "ms.saved.llmModel") ?? ""
         self.asrMode = SkydiveSessionClient.normalizedASRMode(defaults.string(forKey: "ms.saved.asrMode") ?? "apple")
@@ -98,7 +93,6 @@ final class MiniSkydiveViewModel: ObservableObject {
         self.session.delegate = self
 
         session.setASRMode(asrMode)
-        overlay.model.routeRepliesToCaptions = routeRepliesToCaptions
         overlay.model.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
@@ -323,6 +317,27 @@ final class MiniSkydiveViewModel: ObservableObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
         }
     }
+
+    /// Show a compact transient operation status without touching the readable answer card.
+    func showActivityNote(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        activityNoteWork?.cancel()
+        guard !trimmed.isEmpty else {
+            activityNote = nil
+            return
+        }
+        activityNote = trimmed
+        let work = DispatchWorkItem { [weak self] in
+            if self?.activityNote == trimmed { self?.activityNote = nil }
+        }
+        activityNoteWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.8, execute: work)
+    }
+
+    func clearActivityNote() {
+        activityNoteWork?.cancel()
+        activityNote = nil
+    }
 }
 
 // MARK: - SkydiveSessionDelegate
@@ -365,27 +380,34 @@ extension MiniSkydiveViewModel: SkydiveSessionDelegate {
 
     nonisolated func sessionDidReceiveTranscript(_ text: String, final: Bool) {
         Task { @MainActor in
-            let useCaption = self.routeRepliesToCaptions && text.count <= 140
-            if useCaption {
-                self.overlay.showCaption(text, ttlMs: final ? 4500 : nil, isTranscript: true)
-            }
+            // Voice transcripts stay in the compact card; the giant bottom caption platter
+            // is reserved for explicit `caption` overlay commands only.
             self.presentBubble(
-                LiveBubble(text: text, isTranscript: true, isFinal: final, usesScreenCaption: useCaption),
-                autoDismissAfter: final ? 5.0 : nil
+                LiveBubble(text: text, isTranscript: true, isFinal: final, usesScreenCaption: false),
+                autoDismissAfter: final ? 4.5 : nil
             )
         }
     }
 
     nonisolated func sessionDidReceiveReply(_ text: String) {
         Task { @MainActor in
-            let useCaption = self.routeRepliesToCaptions && text.count <= 180
-            if useCaption {
-                self.overlay.showCaption(text, ttlMs: 8000, isTranscript: false)
-            }
+            self.clearActivityNote()
+            // Answers stay on screen until the user closes them or a newer answer arrives:
+            // never auto-hide text the user may still be reading.
             self.presentBubble(
-                LiveBubble(text: text, isTranscript: false, isFinal: true, usesScreenCaption: useCaption),
-                autoDismissAfter: text.count > 160 ? nil : 12.0
+                LiveBubble(text: text, isTranscript: false, isFinal: true, usesScreenCaption: false),
+                autoDismissAfter: nil
             )
+        }
+    }
+
+    nonisolated func sessionDidUpdateActivityNote(_ text: String?) {
+        Task { @MainActor in
+            if let text, !text.isEmpty {
+                self.showActivityNote(text)
+            } else {
+                self.clearActivityNote()
+            }
         }
     }
 

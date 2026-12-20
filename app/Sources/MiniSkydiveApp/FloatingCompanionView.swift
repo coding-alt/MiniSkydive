@@ -205,6 +205,7 @@ struct FloatingCompanionView: View {
 
     @FocusState private var inputFocused: Bool
     @State private var drawer: DrawerKind = .none
+    @State private var copiedBubbleID: UUID?
 
     enum DrawerKind { case none, ink, api, activity }
 
@@ -221,6 +222,11 @@ struct FloatingCompanionView: View {
         VStack(alignment: .center, spacing: 10) {
             if let note = vm.connectionNote, vm.connection != .connected {
                 connectionStrip(note)
+            }
+
+            if let note = vm.activityNote, !note.isEmpty {
+                activityNoteChip(note)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
             if let b = vm.bubble, !b.usesScreenCaption {
@@ -472,47 +478,147 @@ struct FloatingCompanionView: View {
 
     // MARK: - Live Transcript / Assistant Reply Card
 
+    /// Compact transient operation status shown above the bar (never overwrites the answer card).
+    private func activityNoteChip(_ note: String) -> some View {
+        HStack(spacing: 6) {
+            ProgressView()
+                .controlSize(.mini)
+                .scaleEffect(0.62)
+                .frame(width: 12, height: 12)
+            Text(note)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(MSDesign.onSurfaceVariant)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .frame(width: barWidth, alignment: .leading)
+        .background(
+            Capsule(style: .continuous)
+                .fill(MSDesign.surfaceContainerHigh.opacity(0.92))
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(MSDesign.outlineVariant.opacity(0.7), lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
+    private func replyBody(_ b: LiveBubble) -> some View {
+        if b.isTranscript {
+            Text(b.text)
+                .font(.system(size: 13, weight: .regular))
+                .foregroundStyle(MSDesign.onSurfaceVariant)
+                .lineSpacing(4.5)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+        } else {
+            ReplyContentView(text: b.text)
+        }
+    }
+
+    /// Readable, persistent answer card (Material 3 elevated surface).
+    /// Uses normal body typography (not the giant subtitle platter), supports long text
+    /// with an internal scroll area, copy, and an explicit close button.
     private func liveResponseCard(_ b: LiveBubble) -> some View {
         let accent = b.isTranscript ? MSDesign.tertiary : MSDesign.primary
+        let blockCount = b.isTranscript ? 0 : ReplyFormatter.parse(b.text).count
+        let isLong = b.isTranscript
+            ? (b.text.count > 260)
+            : (b.text.count > 320 || blockCount > 8)
 
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Circle().fill(accent).frame(width: 6, height: 6)
-                Text(b.isTranscript ? "实时语音" : "MiniSkydive")
-                    .font(.system(size: 10, weight: .bold))
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 7) {
+                Image(systemName: b.isTranscript ? "waveform" : "sparkles")
+                    .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(accent)
+                Text(b.isTranscript ? "实时语音" : "MiniSkydive")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(accent)
+                if b.isTranscript && !b.isFinal {
+                    Text("聆听中…")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(MSDesign.onSurfaceVariant)
+                }
                 Spacer()
+                if !b.isTranscript, !b.text.isEmpty {
+                    let copied = copiedBubbleID == b.id
+                    Button {
+                        let pb = NSPasteboard.general
+                        pb.clearContents()
+                        pb.setString(b.text, forType: .string)
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            copiedBubbleID = b.id
+                        }
+                        Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 1_600_000_000)
+                            if copiedBubbleID == b.id {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    copiedBubbleID = nil
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 10, weight: .semibold))
+                            if copied {
+                                Text("已复制")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .lineLimit(1)
+                            }
+                        }
+                        .foregroundStyle(copied ? MSDesign.emerald : MSDesign.onSurfaceVariant)
+                        .padding(.horizontal, copied ? 8 : 0)
+                        .frame(minWidth: 24, minHeight: 24)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(copied ? MSDesign.emerald.opacity(0.16) : MSDesign.surfaceContainerHighest.opacity(0.75))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help(copied ? "已复制" : "复制内容")
+                    .accessibilityLabel(copied ? "已复制" : "复制内容")
+                }
                 Button { vm.dismissBubble() } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 9.5, weight: .semibold))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(MSDesign.onSurfaceVariant)
-                        .frame(width: 22, height: 22)
-                        .background(Circle().fill(MSDesign.surfaceContainerHighest.opacity(0.8)))
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(MSDesign.surfaceContainerHighest.opacity(0.75)))
                 }
                 .buttonStyle(.plain)
                 .help("关闭")
             }
 
-            let content = Text(b.text)
-                .font(.system(size: 13.5, weight: .regular))
-                .foregroundStyle(b.isTranscript ? MSDesign.onSurfaceVariant : MSDesign.onSurface)
-                .lineSpacing(3)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-
-            if b.text.count > 260 {
-                ScrollView { content }
-                    .frame(height: 200)
+            if isLong {
+                ScrollView(.vertical) {
+                    replyBody(b)
+                        .padding(.trailing, 4)
+                }
+                .frame(maxHeight: 320)
             } else {
-                content
+                replyBody(b)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .frame(width: barWidth)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+        .frame(width: barWidth, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
-        .msSurfaceCard(radius: MSDesign.cornerExtraLarge, stroke: accent.opacity(0.45))
+        .background(
+            RoundedRectangle(cornerRadius: MSDesign.cornerExtraLarge, style: .continuous)
+                .fill(MSDesign.surfaceContainerLow)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: MSDesign.cornerExtraLarge, style: .continuous)
+                .strokeBorder(accent.opacity(0.30), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.14), radius: 14, y: 6)
+        .shadow(color: Color.black.opacity(0.05), radius: 2, y: 1)
     }
 
     // MARK: - Screen Ink & Captions Drawer
@@ -544,8 +650,6 @@ struct FloatingCompanionView: View {
             }
             Divider().overlay(MSDesign.outlineVariant.opacity(0.6))
             HStack(spacing: 10) {
-                Toggle("在底部显示回复字幕", isOn: $vm.routeRepliesToCaptions)
-                    .frame(width: 196)
                 Spacer()
                 Button { vm.overlay.clearInk() } label: {
                     Label("清除涂鸦", systemImage: "eraser")

@@ -385,24 +385,33 @@ public final class UnifiedDualModeLLM: @unchecked Sendable {
             source = (system.map { [$0] } ?? []) + tail
         }
         var out = source
-        // Older turns: drop every screenshot.
+        // Older turns: drop every screenshot and compact the old user prompt down to its
+        // goal/request line (removes duplicated element tables and repeated instructions
+        // that otherwise bloat prefill tokens on endpoints without prefix caching).
         for i in 0..<(source.count - 1) {
             guard let content = source[i]["content"] as? [Any] else { continue }
+            let role = (source[i]["role"] as? String) ?? ""
             var omitted = 0
             var parts: [Any] = []
             parts.reserveCapacity(content.count)
             for part in content {
-                if let d = part as? [String: Any], (d["type"] as? String) == "image_url" {
+                if var d = part as? [String: Any], (d["type"] as? String) == "image_url" {
                     omitted += 1
+                    _ = d
+                } else if role == "user", var d = part as? [String: Any], (d["type"] as? String) == "text",
+                          let text = d["text"] as? String {
+                    d["text"] = compactOldUserText(text)
+                    parts.append(d)
                 } else {
                     parts.append(part)
                 }
             }
-            guard omitted > 0 else { continue }
-            parts.append([
-                "type": "text",
-                "text": "[\(omitted) earlier screenshot(s) omitted; rely on the action history and the latest screenshot]",
-            ])
+            if omitted > 0 {
+                parts.append([
+                    "type": "text",
+                    "text": "[\(omitted) earlier screenshot(s) omitted; rely on the action history and the latest screenshot]",
+                ])
+            }
             var updated = source[i]
             updated["content"] = parts
             out[i] = updated
@@ -434,6 +443,29 @@ public final class UnifiedDualModeLLM: @unchecked Sendable {
                     out[last] = updated
                 }
             }
+        }
+        return out
+    }
+
+    /// Keep only the goal/request essence of an old user prompt.
+    private func compactOldUserText(_ text: String) -> String {
+        var kept: [String] = []
+        let skipPrefixes = [
+            "Timestamp:", "Coordinates:", "Initial screenshot", "History archived", "Use `press #N`",
+            "Inspect the latest screenshot", "Step:", "Motion sequence", "Live stream updates",
+            "Active plan from planner", "Elements (table", "Previous action:", "Screenshot resolution",
+        ]
+        for raw in text.split(separator: "\n", omittingEmptySubsequences: true) {
+            let t = String(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+            if t.isEmpty { continue }
+            if t.hasPrefix("Elements (table") { break }
+            if skipPrefixes.contains(where: { t.hasPrefix($0) }) { continue }
+            kept.append(t)
+            if kept.count >= 4 || kept.joined(separator: " ").count > 420 { break }
+        }
+        var out = kept.joined(separator: "\n")
+        if out.count > 420 {
+            out = String(out.prefix(420)) + "…"
         }
         return out
     }

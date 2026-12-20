@@ -577,6 +577,8 @@ public enum ActionParser {
         return (unquote(t), "")
     }
 
+    public static func quoteArgumentForLog(_ s: String) -> String { quoteArgument(s) }
+
     private static func quoteArgument(_ s: String) -> String {
         var out = "\""
         for ch in s {
@@ -918,6 +920,8 @@ public enum ActionParser {
 /// Feeds streamed model chunks and emits parsed `ActionCommand`s line-by-line as newlines arrive.
 public final class LineActionParser {
     private var buffer = ""
+    /// Characters of non-command prose/explanation seen so far (used to abort runaway rambling early).
+    public private(set) var droppedChars = 0
 
     public init() {}
 
@@ -930,6 +934,11 @@ public final class LineActionParser {
             for piece in ActionParser.splitInlineCommands(line) {
                 if let cmd = ActionParser.parseActionLine(piece) {
                     out.append(cmd)
+                } else {
+                    let t = piece.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !t.isEmpty, !t.hasPrefix("#"), !t.hasPrefix("```"), t != "{" {
+                        droppedChars += t.count
+                    }
                 }
             }
         }
@@ -947,6 +956,11 @@ public final class LineActionParser {
         for piece in ActionParser.splitInlineCommands(pending) {
             if let cmd = ActionParser.parseActionLine(piece) {
                 out.append(cmd)
+            } else {
+                let t = piece.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !t.isEmpty, !t.hasPrefix("#"), !t.hasPrefix("```"), t != "{" {
+                    droppedChars += t.count
+                }
             }
         }
         return out

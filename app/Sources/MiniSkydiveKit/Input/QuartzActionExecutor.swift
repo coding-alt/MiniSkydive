@@ -66,7 +66,7 @@ public final class QuartzActionExecutor: @unchecked Sendable {
         "left": 123, "right": 124, "down": 125, "up": 126,
     ]
 
-    public var appOpenWaitMs: Int = 120
+    public var appOpenWaitMs: Int = 0
     public init() {}
 
     // MARK: - App name resolution & display helpers
@@ -449,23 +449,25 @@ public final class QuartzActionExecutor: @unchecked Sendable {
         if !cleanedRaw.isEmpty && cleanedRaw != resolved { candidates.append(cleanedRaw) }
 
         var lastErr = ""
-        var openedName: String?
+        var launched = false
         for name in candidates {
-            let (code, _, err) = try await runProcess("/usr/bin/open", ["-a", name])
-            if code == 0 {
-                openedName = name
+            // Non-blocking launch: `open -a` hands off to LaunchServices and normally exits
+            // in a few ms. Never run AppleScript `activate` or wait for the app to finish
+            // launching — a cold app (e.g. 飞书) could otherwise block this step for 9+ seconds.
+            if let res = try await runOpenCommand(["-a", name], timeoutS: 0.7) {
+                if res.0 == 0 {
+                    launched = true
+                    break
+                }
+                lastErr = res.2.trimmingCharacters(in: .whitespacesAndNewlines)
+            } else {
+                // Still alive after the short grace window: LaunchServices accepted it; move on.
+                launched = true
                 break
             }
-            lastErr = err.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        guard let opened = openedName else {
+        guard launched else {
             throw NSError(domain: "MiniSkydive", code: 21, userInfo: [NSLocalizedDescriptionKey: "Failed to open app '\(rawName)': \(lastErr.isEmpty ? "not found" : lastErr)"])
-        }
-        // Best-effort foreground activation; never block the fast pipeline on 2s.
-        let escaped = opened.replacingOccurrences(of: "\"", with: "\\\"")
-        _ = try? await runProcess("/usr/bin/osascript", ["-e", "tell application \"\(escaped)\" to activate"])
-        if appOpenWaitMs > 0 {
-            try? await Task.sleep(nanoseconds: UInt64(appOpenWaitMs) * 1_000_000)
         }
     }
 
@@ -473,12 +475,45 @@ public final class QuartzActionExecutor: @unchecked Sendable {
         var url = rawURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
         guard !url.isEmpty else { throw NSError(domain: "MiniSkydive", code: 22, userInfo: [NSLocalizedDescriptionKey: "open_url requires a non-empty URL"]) }
         if !url.contains("://") { url = "https://" + url }
-        let (code, _, err) = try await runProcess("/usr/bin/open", [url])
-        if code != 0 {
-            throw NSError(domain: "MiniSkydive", code: 23, userInfo: [NSLocalizedDescriptionKey: "Failed to open URL '\(url)': \(err.trimmingCharacters(in: .whitespacesAndNewlines))"])
+        if let res = try await runOpenCommand([url], timeoutS: 0.7), res.0 != 0 {
+            throw NSError(domain: "MiniSkydive", code: 23, userInfo: [NSLocalizedDescriptionKey: "Failed to open URL '\(url)': \(res.2.trimmingCharacters(in: .whitespacesAndNewlines))"])
         }
-        if appOpenWaitMs > 0 {
-            try? await Task.sleep(nanoseconds: UInt64(appOpenWaitMs) * 1_000_000)
+    }
+
+    /// Run `/usr/bin/open` with a short bound. Returns nil when the process is still alive
+    /// after `timeoutS` (treated as successfully handed off), otherwise (exitCode, out, err).
+    private func runOpenCommand(_ args: [String], timeoutS: Double) async throws -> (Int32, String, String)? {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<(Int32, String, String)?, Error>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+                proc.arguments = args
+                let errPipe = Pipe()
+                let outPipe = Pipe()
+                proc.standardError = errPipe
+                proc.standardOutput = outPipe
+                do {
+                    try proc.run()
+                    let deadline = Date().addingTimeInterval(max(0.05, timeoutS))
+                    while proc.isRunning && Date() < deadline {
+                        usleep(10_000)
+                    }
+                    if proc.isRunning {
+                        // Do not block: detach and let LaunchServices finish in the background.
+                        proc.terminationHandler = { p in
+                            p.standardOutput = FileHandle.nullDevice
+                            p.standardError = FileHandle.nullDevice
+                        }
+                        cont.resume(returning: nil)
+                        return
+                    }
+                    let err = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                    let out = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                    cont.resume(returning: (proc.terminationStatus, out, err))
+                } catch {
+                    cont.resume(throwing: error)
+                }
+            }
         }
     }
 

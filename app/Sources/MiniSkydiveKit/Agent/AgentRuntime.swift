@@ -1292,29 +1292,17 @@ public final class SkyDiveRuntime: @unchecked Sendable {
         }
     }
 
-    /// Event-driven interruptible `wait` command.
+    /// Honest wait: sleep the requested duration (capped at 10s) instead of waking early
+    /// on live frames. Premature wake-ups made the model act on half-loaded pages and
+    /// spend extra turns retrying. Speech/new tasks still cancel the enclosing task.
     private func performWait(_ cmd: ActionCommand) async -> ActionResult {
         let t0 = Date().timeIntervalSince1970
-        let waitMs = max(50, min(cmd.int("ms", default: 500), 2500))
-        if !isCancelled {
-            if !hasLiveFrames() && !hasLiveNotes() {
-                clearStreamTick()
-                let deadline = Date().addingTimeInterval(Double(waitMs) / 1000.0)
-                while Date() < deadline && !isCancelled && !Task.isCancelled && currentStreamTick() == 0 && currentSpeechTick() == 0 {
-                    try? await Task.sleep(nanoseconds: 12_000_000)
-                }
-                let remS = Double(waitMs) / 1000.0 - (Date().timeIntervalSince1970 - t0)
-                if !isCancelled && !Task.isCancelled && currentSpeechTick() == 0 && hasLiveFrames() && remS > 0.04 {
-                    let deadline2 = Date().addingTimeInterval(min(0.18, remS))
-                    while Date() < deadline2 && !isCancelled && !Task.isCancelled && currentSpeechTick() == 0 {
-                        try? await Task.sleep(nanoseconds: 12_000_000)
-                    }
-                }
-            } else if hasLiveFrames() {
-                let deadline = Date().addingTimeInterval(Double(min(waitMs, 550)) / 1000.0)
-                while Date() < deadline && !isCancelled && !Task.isCancelled && currentSpeechTick() == 0 {
-                    try? await Task.sleep(nanoseconds: 12_000_000)
-                }
+        let waitMs = max(50, min(cmd.int("ms", default: 500), 10_000))
+        if !isCancelled && !Task.isCancelled {
+            do {
+                try await Task.sleep(nanoseconds: UInt64(waitMs) * 1_000_000)
+            } catch {
+                // Cancelled (barge-in / stop): return promptly with elapsed time.
             }
         }
         return ActionResult(
@@ -1717,8 +1705,8 @@ public final class SkyDiveRuntime: @unchecked Sendable {
         var ms = base
         for r in results {
             switch r.command.verb.lowercased() {
-            case "open_url", "open_app": ms = max(ms, 220)
-            case "press", "hotkey", "double_click": ms = max(ms, 120)
+            case "open_url", "open_app": ms = max(ms, 160)
+            case "press", "hotkey", "double_click": ms = max(ms, 90)
             default: break
             }
         }
@@ -1776,6 +1764,80 @@ public final class SkyDiveRuntime: @unchecked Sendable {
         return (block, table)
     }
 
+    /// Execute a deterministic zero-LLM command task (instant app/site open, scroll, key,
+    /// click, type) and finish it immediately with a short visible confirmation.
+    private func executeInstantMatch(
+        _ inst: InstantCommandMatch,
+        goal: String,
+        source: String,
+        generation: Int
+    ) async -> [String: Any] {
+        withLock { tasksProcessed += 1 }
+        emit("task.started", ["goal": goal, "source": source])
+        let t0 = ProcessInfo.processInfo.systemUptime
+        var results: [ActionResult] = []
+        var executedRaw: [String] = []
+        let preExecuted = withLock { Set(earlyInstantHistory) }
+        for cmd in inst.commands {
+            let sig = cmd.raw.lowercased()
+            if preExecuted.contains(sig) {
+                // Already ran as a speculative mid-speech instant action.
+                results.append(ActionResult(command: cmd, ok: true, elapsedMs: 0, simulated: false))
+                executedRaw.append(cmd.raw)
+                continue
+            }
+            emit("action.emit", ["step": 1, "raw": cmd.raw, "verb": cmd.verb, "args": cmd.args])
+            let res = await executor.execute(cmd, frame: latestFrame, coordSpace: cfg.agent.coordSpace, modelFrame: nil)
+            emit("action.result", mergedDictionary(["step": 1], res.toDict()))
+            results.append(res)
+            executedRaw.append(cmd.raw)
+            if !res.ok {
+                print("[INSTANT-ERR] \(cmd.raw) -> \(res.error ?? "failed")")
+                let msg = res.error ?? "操作没有成功，请再试一次。"
+                emit("error", ["stage": "instant", "message": msg, "goal": goal])
+                history.logActions(step: 1, rawLines: executedRaw.joined(separator: "\n"), results: results, ttftMs: nil)
+                finishGoalState(actedAny: false, earlyPartial: false, generation: generation)
+                return ["status": "error", "goal": goal, "error": msg, "history_file": history.historyPath, "steps": [], "context": memory.stats()]
+            }
+        }
+        // Short visible confirmation (reply card) and archive it for conversation continuity.
+        let reply = inst.completionText
+        if !reply.isEmpty {
+            let sayCmd = ActionCommand(verb: "say", args: ["text": reply], raw: "say \(ActionParser.quoteArgumentForLog(reply))")
+            emit("action.emit", ["step": 1, "raw": sayCmd.raw, "verb": "say", "args": sayCmd.args])
+            let sayRes = await executor.execute(sayCmd, frame: latestFrame, coordSpace: cfg.agent.coordSpace, modelFrame: nil)
+            emit("action.result", mergedDictionary(["step": 1], sayRes.toDict()))
+            results.append(sayRes)
+            executedRaw.append(sayCmd.raw)
+        }
+        let ttft = (ProcessInfo.processInfo.systemUptime - t0) * 1000.0
+        history.logActions(step: 1, rawLines: executedRaw.joined(separator: "\n"), results: results, ttftMs: 0.0)
+        let promptTag = "[MODE: FAST_ACTION]\nUser request (\(source)): \(goal)"
+        let ev = memory.appendUser(promptTag, frame: nil, extraFrames: nil, tag: "instant_user")
+        if ev { logEvictionFromMemory() }
+        memory.appendAssistant(executedRaw.joined(separator: "\n"), tag: "instant_reply")
+        let stepRecord: [String: Any] = [
+            "step": 1,
+            "fast_ttft_ms": 0.0,
+            "fast_usage": [:],
+            "actions": results.map { $0.toDict() },
+            "reflection": NSNull(),
+        ]
+        if !isCancelled && !Task.isCancelled {
+            emit("task.completed", ["status": "completed", "goal": goal, "total_steps": 1])
+        }
+        finishGoalState(actedAny: true, earlyPartial: false, generation: generation)
+        return [
+            "status": "completed",
+            "goal": goal,
+            "history_file": history.historyPath,
+            "steps": [stepRecord],
+            "last_reflection": NSNull(),
+            "context": memory.stats(),
+            "instant_ms": (ttft * 10).rounded() / 10,
+        ]
+    }
+
     private func runGoal(
         goal: String,
         source: String,
@@ -1785,6 +1847,17 @@ public final class SkyDiveRuntime: @unchecked Sendable {
         earlyPartial: Bool = false,
         generation: Int
     ) async -> [String: Any] {
+        // zero-LLM deterministic commands (open app/site, scroll, keys, click, type)
+        if !proactiveWatch && !earlyPartial {
+            let screen = CGDisplayBounds(CGMainDisplayID())
+            let f = latestFrame
+            let fw = f?.width ?? max(1, Int(screen.width))
+            let fh = f?.height ?? max(1, Int(screen.height))
+            if let inst = InstantCommandParser.match(goal, coordSpace: cfg.agent.coordSpace, frameWidth: fw, frameHeight: fh) {
+                return await executeInstantMatch(inst, goal: goal, source: source, generation: generation)
+            }
+        }
+
         // Never call a model endpoint until the user has configured one in Settings.
         let llmBase = cfg.llm.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let llmModelName = cfg.llm.model.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1847,16 +1920,29 @@ public final class SkyDiveRuntime: @unchecked Sendable {
                 initialFrame = captureIfEnabled("initial")
             }
         } else if frameProvider != nil || cfg.agent.autoCaptureScreen || latestFrame == nil {
-            if source == "voice", let lf = latestFrame, lastVisualSeqSeen == lf.seq,
-               (Date().timeIntervalSince1970 - lf.ts) < 2.0, let provider = frameProvider {
-                let cand = provider(nextFrameSeq())
-                if let cand, FrameImageTools.visualDiffRatio(prevJpg: lf.jpegBytes, currJpg: cand.jpegBytes) < 0.015 {
-                    initialFrame = lf
+            // First frame must reflect the screen as it is right now: a cached live frame can be
+            // 1-2s old (heartbeat-gated) and make the model's first action click stale UI.
+            var tookFresh = false
+            let cachedAge = latestFrame.map { Date().timeIntervalSince1970 - $0.ts } ?? 99
+            if !cfg.agent.dryRun, let fresh = freshFrameProvider, cachedAge > 0.35 {
+                let seq = nextFrameSeq()
+                if let cand = await fresh(seq) {
+                    initialFrame = storeCapturedFrame(cand, label: "initial")
+                    tookFresh = true
+                }
+            }
+            if !tookFresh {
+                if source == "voice", let lf = latestFrame, lastVisualSeqSeen == lf.seq,
+                   (Date().timeIntervalSince1970 - lf.ts) < 0.35, let provider = frameProvider {
+                    let cand = provider(nextFrameSeq())
+                    if let cand, FrameImageTools.visualDiffRatio(prevJpg: lf.jpegBytes, currJpg: cand.jpegBytes) < 0.015 {
+                        initialFrame = lf
+                    } else {
+                        initialFrame = captureIfEnabled("initial")
+                    }
                 } else {
                     initialFrame = captureIfEnabled("initial")
                 }
-            } else {
-                initialFrame = captureIfEnabled("initial")
             }
         } else {
             initialFrame = latestFrame
@@ -1879,6 +1965,7 @@ public final class SkyDiveRuntime: @unchecked Sendable {
         var postThinkFrames: [ScreenFrame] = []
         var finalStatus = "max_steps"
         var actedAny = !proactiveWatch && !earlyPartial
+        var reflectionCount = 0
 
         do {
             while step < cfg.agent.maxStepsPerTask {
@@ -2159,6 +2246,8 @@ public final class SkyDiveRuntime: @unchecked Sendable {
                         rawChunks.append(instant.raw)
                         cmdCont.yield(instant)
                     } else {
+                        var sawTerminalDone = false
+                        var proseAborted = false
                         for try await delta in llm.streamFastAction(messages: actionMessages) {
                             if isCancelled || Task.isCancelled {
                                 interrupted = true
@@ -2168,9 +2257,19 @@ public final class SkyDiveRuntime: @unchecked Sendable {
                             for cmd in parser.feed(delta) {
                                 if isCancelled || Task.isCancelled { break }
                                 cmdCont.yield(cmd)
+                                if cmd.verb.lowercased() == "done" { sawTerminalDone = true }
+                            }
+                            // Stop pulling tokens the moment `done` is written; don't wait for
+                            // trailing whitespace/usage chunks or slow stream close.
+                            if sawTerminalDone { break }
+                            // Abort runaway prose/analysis instead of waiting for max_tokens.
+                            if parser.droppedChars >= 120 {
+                                proseAborted = true
+                                print("[FAST] aborted prose output after \(parser.droppedChars) non-command chars")
+                                break
                             }
                         }
-                        if !isCancelled && !Task.isCancelled {
+                        if !isCancelled && !Task.isCancelled && !sawTerminalDone && !proseAborted {
                             for cmd in parser.flush() {
                                 cmdCont.yield(cmd)
                             }
@@ -2354,6 +2453,7 @@ public final class SkyDiveRuntime: @unchecked Sendable {
                     || fastEscalated
                     || !hadGuiAction
                     || repeatedSameAction
+                    || (isPureWait && consecutiveWaits >= 3)
                     || (burstSteps >= max(1, cfg.agent.fastBurstMaxSteps))
                     || (step >= cfg.agent.maxStepsPerTask)
 
@@ -2391,16 +2491,40 @@ public final class SkyDiveRuntime: @unchecked Sendable {
                     && !fastEscalated
                     && cycleLen == 0
                     && !repeatedSameAction
-                var needsReflect = !doneClean && (
-                    cfg.agent.reflectMode.lowercased() == "always"
-                        || anyGuiInTask
-                        || fastEscalated
-                        || fastGaveUpNoop
-                        || hadError
-                        || repeatedSameAction
-                        || hitBurstCap
-                        || emptyStop
-                )
+                // Answer-only turn (say/card-like reply or on-screen drawing with no GUI action):
+                // finish immediately instead of spending a slow reflection round or another turn.
+                let answerOnly: Bool = {
+                    guard !stepResults.isEmpty, !fastEmittedDone, !fastEscalated else { return false }
+                    let answerVerbs: Set<String> = ["say", "pen", "marker", "label", "caption", "circle", "ellipse", "stroke"]
+                    let allowed = answerVerbs.union(["noop", "clear"])
+                    let verbs = stepResults.map { $0.command.verb.lowercased() }
+                    guard verbs.allSatisfy({ allowed.contains($0) }) else { return false }
+                    guard verbs.contains(where: { answerVerbs.contains($0) }) else { return false }
+                    // Reject short acknowledgement preambles ("好的，我来…") unless an action accompanies them;
+                    // only answer-only turns whose say looks final auto-complete.
+                    if let say = stepResults.first(where: { $0.command.verb.lowercased() == "say" })?.command.string("text") {
+                        let t = say.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let prefaces = ["好的，我来", "好的,我来", "好的我来", "好，我来", "我来帮你", "我来帮", "我来搜索", "我先", "正在", "稍等", "请稍等", "没问题，我", "收到"]
+                        if prefaces.contains(where: { t.hasPrefix($0) }) && t.count < 40 { return false }
+                    }
+                    return true
+                }()
+                if answerOnly {
+                    allSteps.append([
+                        "step": step,
+                        "fast_ttft_ms": fastTtftOut,
+                        "fast_usage": fastUsage,
+                        "actions": stepResults.map { $0.toDict() },
+                        "reflection": NSNull(),
+                    ])
+                    finalStatus = "completed"
+                    break
+                }
+
+                // Reflection is now an exception path only (error / loop / noop / burst cap / explicit
+                // escalate), never triggered merely because a task contained GUI actions, and at most once.
+                let exceptional = fastEscalated || fastGaveUpNoop || hadError || repeatedSameAction || hitBurstCap || emptyStop || (isPureWait && consecutiveWaits >= 3)
+                var needsReflect = !doneClean && (cfg.agent.reflectMode.lowercased() == "always" || exceptional) && reflectionCount < 1
 
                 // ScreenCaptureKit excludes our HUD, so the reflector cannot verify it visually.
                 if anyOverlayInTask
@@ -2433,6 +2557,7 @@ public final class SkyDiveRuntime: @unchecked Sendable {
                 // ============================================================
                 // (b) POST-BURST LOW-THINK PLANNER & VERIFIER PHASE
                 // ============================================================
+                reflectionCount += 1
                 let loopNote: String
                 if cycleLen > 0 {
                     let sigs = Array(recentSignatures.suffix(cycleLen)).joined(separator: " -> ")
