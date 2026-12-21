@@ -256,11 +256,11 @@ public final class SkydiveSessionClient: NSObject, @unchecked Sendable {
         Task { await liveSession?.handleStop(scope: scope) }
     }
 
-    public func sendTaskAction(_ type: String, taskId: String) {
+    public func sendTaskAction(_ type: String, taskId: String, title: String? = nil) {
         stateLock.lock()
         let liveSession = session
         stateLock.unlock()
-        Task { await liveSession?.handleTaskAction(type, taskId: taskId) }
+        Task { await liveSession?.handleTaskAction(type, taskId: taskId, title: title) }
     }
 
     // MARK: - Media callbacks
@@ -306,6 +306,7 @@ public final class SkydiveSessionClient: NSObject, @unchecked Sendable {
         }
 
         micCapture.onError = { [weak self] msg in
+            self?.resetSpeechStateAfterError()
             self?.notifyMain { $0.sessionDidReceiveError(code: "mic", message: msg) }
         }
 
@@ -339,7 +340,8 @@ public final class SkydiveSessionClient: NSObject, @unchecked Sendable {
         speechIdleFinalizeWork?.cancel()
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let endsSentence = trimmed.hasSuffix("。") || trimmed.hasSuffix("！") || trimmed.hasSuffix("？") || trimmed.hasSuffix(".") || trimmed.hasSuffix("!") || trimmed.hasSuffix("?")
-        let delay: Double = endsSentence ? 0.7 : 1.25
+        // Give mid-sentence pauses more room so one request is not split into two tasks.
+        let delay: Double = endsSentence ? 0.85 : 1.7
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.stateLock.lock()
@@ -355,6 +357,15 @@ public final class SkydiveSessionClient: NSObject, @unchecked Sendable {
     private func cancelAppleSpeechIdleFinalize() {
         speechIdleFinalizeWork?.cancel()
         speechIdleFinalizeWork = nil
+    }
+
+    /// Clear stuck speech state in the live session after a recognizer/mic error.
+    private func resetSpeechStateAfterError() {
+        cancelAppleSpeechIdleFinalize()
+        stateLock.lock()
+        let liveSession = session
+        stateLock.unlock()
+        liveSession?.clearSpeechStateAfterError()
     }
 
     private func startAppleSpeechRecognition() {
@@ -392,7 +403,7 @@ public final class SkydiveSessionClient: NSObject, @unchecked Sendable {
             },
             onError: { [weak self] message in
                 guard let self else { return }
-                self.cancelAppleSpeechIdleFinalize()
+                self.resetSpeechStateAfterError()
                 self.notifyMain { $0.sessionDidReceiveError(code: "speech", message: message) }
             }
         )
@@ -476,7 +487,11 @@ public final class SkydiveSessionClient: NSObject, @unchecked Sendable {
                 id: tid,
                 title: (d["title"] as? String) ?? "任务",
                 state: (d["state"] as? String) ?? "active",
-                notes: (d["notes"] as? [String]) ?? []
+                notes: (d["notes"] as? [String]) ?? [],
+                updatedAt: Date(),
+                reply: d["reply"] as? String,
+                failureReason: d["failure_reason"] as? String,
+                snapshotPath: d["snapshot_path"] as? String
             )
             notifyMain { $0.sessionDidUpdateTask(record) }
 

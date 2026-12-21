@@ -224,6 +224,11 @@ struct FloatingCompanionView: View {
                 connectionStrip(note)
             }
 
+            if let notice = vm.errorNotice {
+                errorBanner(notice)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+
             if let note = vm.activityNote, !note.isEmpty {
                 activityNoteChip(note)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
@@ -248,6 +253,11 @@ struct FloatingCompanionView: View {
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
+            if let transcript = vm.voiceTranscript, !transcript.text.isEmpty {
+                voiceTranscriptStrip(transcript)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+
             mainFloatingBar
         }
         .padding(.horizontal, 18)
@@ -264,6 +274,8 @@ struct FloatingCompanionView: View {
         )
         .animation(MSDesign.motionEmphasized, value: drawer)
         .animation(MSDesign.motionEmphasized, value: vm.bubble?.id)
+        .animation(MSDesign.motionEmphasized, value: vm.voiceTranscript?.text)
+        .animation(MSDesign.motionEmphasized, value: vm.errorNotice?.id)
     }
 
     // MARK: - Phase Badge Info (localized Chinese labels)
@@ -476,7 +488,93 @@ struct FloatingCompanionView: View {
         .msSurfaceCard(radius: MSDesign.cornerLarge, stroke: MSDesign.amber.opacity(0.6))
     }
 
-    // MARK: - Live Transcript / Assistant Reply Card
+    // MARK: - Error notice / live transcript / answer card
+
+    /// Dismissible error banner. Sits alongside the answer card and never replaces it.
+    private func errorBanner(_ notice: ErrorNotice) -> some View {
+        HStack(alignment: .top, spacing: 9) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(MSDesign.error)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("【\(notice.title)】")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(MSDesign.error)
+                Text(notice.message)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(MSDesign.onSurface)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+            Spacer(minLength: 8)
+            if notice.needsSystemSettings {
+                Button("打开系统设置") { vm.openSystemSettingsForError() }
+                    .buttonStyle(MSTextButtonStyle(color: MSDesign.primary))
+            }
+            Button { vm.dismissErrorNotice() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(MSDesign.onErrorContainer)
+                    .frame(width: 24, height: 24)
+                    .background(Circle().fill(MSDesign.error.opacity(0.14)))
+            }
+            .buttonStyle(.plain)
+            .help("关闭提示")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(width: barWidth, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: MSDesign.cornerLarge, style: .continuous)
+                .fill(MSDesign.errorContainer.opacity(0.92))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: MSDesign.cornerLarge, style: .continuous)
+                .strokeBorder(MSDesign.error.opacity(0.45), lineWidth: 1)
+        )
+    }
+
+    /// Compact live-speech strip shown just above the bar while the user is talking.
+    private func voiceTranscriptStrip(_ b: LiveBubble) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: "waveform")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(MSDesign.tertiary)
+            Text(b.text)
+                .font(.system(size: 12.5, weight: .regular))
+                .foregroundStyle(MSDesign.onSurface)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+            if !b.isFinal {
+                Text("聆听中…")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(MSDesign.onSurfaceVariant)
+            }
+            Button { vm.clearVoiceTranscript() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(MSDesign.onSurfaceVariant)
+                    .frame(width: 22, height: 22)
+                    .background(Circle().fill(MSDesign.surfaceContainerHighest.opacity(0.75)))
+            }
+            .buttonStyle(.plain)
+            .help("关闭语音文字")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .frame(width: barWidth, alignment: .leading)
+        .background(
+            Capsule(style: .continuous)
+                .fill(MSDesign.surfaceContainerHigh.opacity(0.92))
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .strokeBorder(MSDesign.tertiary.opacity(0.35), lineWidth: 1)
+        )
+    }
 
     /// Compact transient operation status shown above the bar (never overwrites the answer card).
     private func activityNoteChip(_ note: String) -> some View {
@@ -546,6 +644,25 @@ struct FloatingCompanionView: View {
                 }
                 Spacer()
                 if !b.isTranscript, !b.text.isEmpty {
+                    if !vm.answerHistory.isEmpty {
+                        Button { vm.showPreviousAnswer() } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "chevron.backward")
+                                    .font(.system(size: 10, weight: .semibold))
+                                Text("上一条")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                            }
+                            .foregroundStyle(MSDesign.onSurfaceVariant)
+                            .padding(.horizontal, 8)
+                            .frame(minWidth: 24, minHeight: 24)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(MSDesign.surfaceContainerHighest.opacity(0.75))
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help("查看上一条回答（保留当前回答）")
+                    }
                     let copied = copiedBubbleID == b.id
                     Button {
                         let pb = NSPasteboard.general

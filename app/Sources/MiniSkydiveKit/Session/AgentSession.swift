@@ -102,7 +102,7 @@ public final class AgentSession: @unchecked Sendable {
     private var appFramesBySeq: [Int: ScreenFrame] = [:]
 
     // Task records
-    private var taskSerial: Int = 0
+    private var taskSerial: Int = Int(Date().timeIntervalSince1970)
     private var activeTaskId: String?
     private var tasks: [String: TaskRecord] = [:]
     private var stepFastSaid: Bool = false
@@ -330,12 +330,82 @@ public final class AgentSession: @unchecked Sendable {
     }
 
     private func emitTaskUpdated(_ rec: TaskRecord) {
-        emit("task.updated", [
+        var payload: [String: Any] = [
             "task_id": rec.id,
             "title": rec.title,
             "state": rec.state,
             "notes": rec.notes,
-        ])
+        ]
+        if let reply = rec.reply, !reply.isEmpty { payload["reply"] = reply }
+        if let reason = rec.failureReason, !reason.isEmpty { payload["failure_reason"] = reason }
+        if let snap = rec.snapshotPath, !snap.isEmpty { payload["snapshot_path"] = snap }
+        emit("task.updated", payload)
+    }
+
+    /// Record the latest user-facing reply on the active task so it is visible in history.
+    func noteReplyDelivered(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        lock.lock()
+        var updated: TaskRecord?
+        if let aid = activeTaskId, var rec = tasks[aid] {
+            rec.reply = trimmed
+            rec.updatedAt = Date()
+            tasks[aid] = rec
+            updated = rec
+        }
+        lock.unlock()
+        if let updated { emitTaskUpdated(updated) }
+    }
+
+    /// Record why the active task did not complete successfully.
+    private func recordFailureReason(_ reason: String) {
+        let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        lock.lock()
+        var updated: TaskRecord?
+        if let aid = activeTaskId, var rec = tasks[aid] {
+            if rec.failureReason == nil {
+                rec.failureReason = trimmed
+                rec.updatedAt = Date()
+                tasks[aid] = rec
+                updated = rec
+            }
+        }
+        lock.unlock()
+        if let updated { emitTaskUpdated(updated) }
+    }
+
+    /// Save a JPEG of the latest screen frame as evidence of the finished task's result.
+    private func captureCompletionSnapshot() {
+        guard let frame = runtime.latestFrame, !frame.jpegBytes.isEmpty else { return }
+        lock.lock()
+        let tid = activeTaskId
+        lock.unlock()
+        guard let tid else { return }
+        let fm = FileManager.default
+        guard let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+        let dir = support
+            .appendingPathComponent("MiniSkydive", isDirectory: true)
+            .appendingPathComponent("snapshots", isDirectory: true)
+        do {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            let name = "task-\(tid)-\(UUID().uuidString.prefix(8)).jpg"
+            let url = dir.appendingPathComponent(name)
+            try frame.jpegBytes.write(to: url, options: .atomic)
+            lock.lock()
+            var updated: TaskRecord?
+            if var rec = tasks[tid] {
+                rec.snapshotPath = url.path
+                rec.updatedAt = Date()
+                tasks[tid] = rec
+                updated = rec
+            }
+            lock.unlock()
+            if let updated { emitTaskUpdated(updated) }
+        } catch {
+            print("[SNAPSHOT] failed to save task snapshot: \(error)")
+        }
     }
 
     func markFastSaid() {
@@ -353,6 +423,7 @@ public final class AgentSession: @unchecked Sendable {
         guard !alreadySaid else { return }
         print("[DONE-SUMMARY] \(trimmed)")
         markFastSaid()
+        noteReplyDelivered(trimmed)
         emit("say", ["text": trimmed])
         appendTaskNote(trimmed)
     }
@@ -505,6 +576,18 @@ public final class AgentSession: @unchecked Sendable {
                 lock.lock()
             }
 
+        case "assistant.reply":
+            // Fallback reply channel from the runtime (completion summary / incomplete status).
+            // Normal `say` commands already emit `say` directly, so this never duplicates them.
+            let text = ((d["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty {
+                print("[REPLY] \(text)")
+                markFastSaid()
+                noteReplyDelivered(text)
+                appendTaskNote(text)
+                emit("say", ["text": text])
+            }
+
         case "task.completed":
             let status = (d["status"] as? String) ?? "completed"
             if status == "early_acted" || status == "early_noop" {
@@ -516,6 +599,16 @@ public final class AgentSession: @unchecked Sendable {
                 }
                 return
             }
+            if status != "completed" && status != "error" {
+                let reason: String
+                switch status {
+                case "paused": reason = "任务暂停，尚未完成"
+                case "max_steps": reason = "达到单次步数上限，尚未完成"
+                default: reason = "未完成（\(status)）"
+                }
+                recordFailureReason(reason)
+            }
+            captureCompletionSnapshot()
             let finalState = (status == "completed") ? "done" : "stopped"
             closeActiveTasks(finalState: finalState)
             let label = liveOn ? "聆听中" : "空闲"
@@ -524,8 +617,11 @@ public final class AgentSession: @unchecked Sendable {
             lock.lock()
 
         case "task.stopped":
-            closeActiveTasks(finalState: "stopped")
             let reason = (d["reason"] as? String) ?? ""
+            if !reason.hasPrefix("nack:") && reason != "superseded_by_new_input" && reason != "superseded_by_partial_speech" {
+                recordFailureReason("已停止：\(reason)")
+            }
+            closeActiveTasks(finalState: "stopped")
             if reason != "superseded_by_new_input" && reason != "superseded_by_partial_speech" {
                 let label = liveOn ? "聆听中" : "已暂停"
                 lock.unlock()
@@ -537,10 +633,12 @@ public final class AgentSession: @unchecked Sendable {
             let stage = (d["stage"] as? String) ?? "runtime"
             let msg = String(((d["message"] as? String) ?? "Unknown error").prefix(200))
             print("[ERROR] \(stage): \(msg)")
+            recordFailureReason("错误：\(msg)")
             lock.unlock()
             emit("error", ["code": stage, "message": msg])
             if d["goal"] != nil || isRuntimeIdle {
                 lock.lock()
+                captureCompletionSnapshot()
                 closeActiveTasks(finalState: "stopped")
                 let label = liveOn ? "聆听中" : "空闲"
                 lock.unlock()
@@ -621,19 +719,20 @@ public final class AgentSession: @unchecked Sendable {
         }
     }
 
-    public func handleTaskAction(_ type: String, taskId: String) async {
+    public func handleTaskAction(_ type: String, taskId: String, title: String? = nil) async {
         await runSerialized { [weak self] in
             guard let self else { return }
             self.lock.lock()
             let rec = self.tasks[taskId]
             self.lock.unlock()
-            guard let rec else { return }
+            let fallbackTitle = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard rec != nil || (type == "task.activate" && !fallbackTitle.isEmpty) else { return }
             await self.runtime.stopCurrent(reason: type)
             if type == "task.activate" {
-                await self.startTask(rec.title, source: "task_reactivate")
-            } else {
-                var updated = rec
+                await self.startTask(rec?.title ?? fallbackTitle, source: "task_reactivate")
+            } else if var updated = rec {
                 updated.state = (type == "task.dismiss") ? "stopped" : "done"
+                updated.updatedAt = Date()
                 self.lock.lock()
                 self.tasks[taskId] = updated
                 self.lock.unlock()
@@ -645,6 +744,7 @@ public final class AgentSession: @unchecked Sendable {
     public func handleStop(scope: String) async {
         await runSerialized { [weak self] in
             guard let self else { return }
+            self.runtime.setSoftPause(false)
             await self.runtime.stopCurrent(reason: "nack:\(scope)")
             self.closeActiveTasks(finalState: "stopped")
             if scope == "escape" {
@@ -717,7 +817,8 @@ public final class AgentSession: @unchecked Sendable {
         cancelPartialASR()
         resetVAD()
         cancelASRTasks()
-        if runtime.rawState == "watching" {
+        runtime.setSoftPause(false)
+        if runtime.rawState != "idle" {
             await runtime.stopCurrent(reason: "live_stop")
         }
         emit("live.state", ["on": false])
@@ -771,6 +872,7 @@ public final class AgentSession: @unchecked Sendable {
         if wasActive {
             emit("live.activity", ["who": "user", "active": false])
         }
+        runtime.setSoftPause(false)
         if transcript.isEmpty || AgentSessionTextRules.isVoiceFiller(transcript) {
             if !transcript.isEmpty { print("[ASR] Ignored filler noise: \(transcript)") }
             runtime.setSoftPause(false)
@@ -941,6 +1043,21 @@ public final class AgentSession: @unchecked Sendable {
         for t in list where !t.isCancelled { t.cancel() }
     }
 
+    /// Reset speech activity/soft-pause after a recognizer or microphone error so the
+    /// assistant never stays stuck in "listening" or keeps a task paused forever.
+    public func clearSpeechStateAfterError() {
+        lock.lock()
+        let wasActive = speechActive
+        speechActive = false
+        lastPartialText = ""
+        lock.unlock()
+        runtime.setSoftPause(false)
+        if wasActive {
+            emit("live.activity", ["who": "user", "active": false])
+        }
+        setLabel(liveOnSnapshot ? "聆听中" : "空闲")
+    }
+
     // MARK: Early partial action (port of `_maybe_early_action`)
 
     private func maybeEarlyAction(_ partial: String) {
@@ -954,13 +1071,16 @@ public final class AgentSession: @unchecked Sendable {
         let actedCount = earlyActedCount
         let lastLen = lastEarlyPartialLen
         var shouldFire = false
+        let endsSentence = partial.hasSuffix("。") || partial.hasSuffix("！") || partial.hasSuffix("？")
+            || partial.hasSuffix(".") || partial.hasSuffix("!") || partial.hasSuffix("?")
         if hasInstant {
-            shouldFire = true
-        } else if !AgentSessionTextRules.isIncompletePartialPrefix(partial) {
-            let minChars = attemptCount == 0 ? max(ag.earlyActionMinChars, 5) : ag.earlyActionMinChars
-            if cleanedLen >= minChars
-                && actedCount < ag.earlyActionMaxPerUtterance
-                && (attemptCount == 0 || (cleanedLen - lastLen) >= 4) {
+            // Deterministic reversible prep (open app/site, clear overlay): safe mid-sentence.
+            shouldFire = actedCount < ag.earlyActionMaxPerUtterance
+        } else if ag.earlyActionOnPartial, endsSentence,
+                  !AgentSessionTextRules.isIncompletePartialPrefix(partial) {
+            // LLM speculation only for a complete-sounding sentence and at most once per utterance.
+            let minChars = max(ag.earlyActionMinChars, 10)
+            if cleanedLen >= minChars && actedCount == 0 && attemptCount == 0 {
                 shouldFire = true
             }
         }
@@ -1401,7 +1521,7 @@ final class SessionActionExecutor: AgentActionExecuting, @unchecked Sendable {
 
         if verb == "done" {
             let summary = cmd.string("text").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !dryRun { session.handleDoneSummary(summary) }
+            session.handleDoneSummary(summary)
             return ActionResult(command: cmd, ok: true, elapsedMs: elapsedMs(), simulated: dryRun)
         }
 
@@ -1421,6 +1541,7 @@ final class SessionActionExecutor: AgentActionExecuting, @unchecked Sendable {
             if !text.isEmpty {
                 print("[SAY] \(text)")
                 session.markFastSaid()
+                session.noteReplyDelivered(text)
                 session.emit("say", ["text": text])
                 session.appendTaskNote(text)
             }

@@ -1801,6 +1801,32 @@ public final class SkyDiveRuntime: @unchecked Sendable {
         return "Coordinates: normalized 0..1000.\n"
     }
 
+    /// Human-readable explanation for a task that ended without a delivered reply.
+    static func describeIncompleteStatus(_ status: String, lastPlan: String?) -> String {
+        switch status {
+        case "max_steps":
+            return "已达到单次任务的步数上限，任务还没有全部完成。可以对我说“继续”接着做。"
+        case "paused":
+            let plan = (lastPlan ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let lower = plan.lowercased()
+            let prefixes = [
+                "say ", "open_", "click ", "press ", "type ", "hotkey ", "move ", "scroll ",
+                "drag ", "wait ", "run_bash", "recall_history", "done ", "escalate ", "noop", "clear",
+            ]
+            let looksLikeCommand = prefixes.contains(where: { lower.hasPrefix($0) })
+            if !plan.isEmpty && !looksLikeCommand && plan.count <= 160 {
+                return "任务暂停，尚未完成：\(plan)"
+            }
+            return "任务暂停，尚未完成。可以补充信息或对我说“继续”。"
+        case "stopped":
+            return "任务未完成，已停止。可以换一种说法或补充信息后重试。"
+        case "error":
+            return "任务执行出错，已停止。请查看错误提示或稍后重试。"
+        default:
+            return "任务未完成（\(status)）。"
+        }
+    }
+
     private func finishGoalState(actedAny: Bool, earlyPartial: Bool, generation: Int) {
         if actedAny {
             lastActionFinishedAt = ProcessInfo.processInfo.systemUptime
@@ -2248,7 +2274,7 @@ public final class SkyDiveRuntime: @unchecked Sendable {
                     for await maybeCmd in cmdStream {
                         guard let cmd = maybeCmd else { break }
                         if !resumeGate.isOpen {
-                            await resumeGate.waitOpen(timeout: 6.0)
+                            await resumeGate.waitOpen(timeout: 15.0)
                         }
                         if isCancelled { continue }
                         if earlyPartial && !earlyPartialSafeVerbs.contains(cmd.verb.lowercased()) {
@@ -2324,13 +2350,6 @@ public final class SkyDiveRuntime: @unchecked Sendable {
                         if res.ok { self.markOpened(cmd) }
                         collector.append(res)
                         emit("action.result", mergedDictionary(["step": step], res.toDict()))
-                        if cmd.verb.lowercased() == "say" {
-                            let txt = cmd.string("text").trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !txt.isEmpty {
-                                deliveredReplyInTask = true
-                                emit("assistant.reply", ["step": step, "source": "fast", "text": txt])
-                            }
-                        }
                     }
                     return collector.snapshot
                 }
@@ -2377,6 +2396,12 @@ public final class SkyDiveRuntime: @unchecked Sendable {
                 }
                 cmdCont.finish()
                 let stepResults = await worker.value
+                if stepResults.contains(where: {
+                    $0.command.verb.lowercased() == "say"
+                        && !$0.command.string("text").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }) {
+                    deliveredReplyInTask = true
+                }
 
                 if interrupted || isCancelled || Task.isCancelled {
                     // Lossless interrupt commit: keep KV cache & action state intact.
@@ -2927,7 +2952,6 @@ public final class SkyDiveRuntime: @unchecked Sendable {
                         let sayText = sayCmd.string("text")
                         if !sayText.isEmpty {
                             deliveredReplyInTask = true
-                            emit("assistant.reply", ["step": step, "text": sayText])
                             emit("action.emit", ["step": step, "raw": sayCmd.raw, "verb": sayCmd.verb, "args": sayCmd.args])
                             let sayRes = await executor.execute(
                                 sayCmd,
@@ -2939,9 +2963,6 @@ public final class SkyDiveRuntime: @unchecked Sendable {
                             history.logActions(step: step, rawLines: sayCmd.raw, results: [sayRes], ttftMs: nil)
                         }
                     }
-                    if !deliveredReplyInTask {
-                        emit("assistant.reply", ["step": step, "source": "reflect", "text": "已完成：\(goal)"])
-                    }
                     finalStatus = "completed"
                     break
                 }
@@ -2950,6 +2971,26 @@ public final class SkyDiveRuntime: @unchecked Sendable {
                     break
                 }
                 activePlan = decision.nextActionPlan
+            }
+
+            // Guarantee one user-visible outcome for every task: if the model never delivered
+            // a reply, deliver the completion summary or explain why the task ended early.
+            let userCancelled = isCancelled || Task.isCancelled
+            if !earlyPartial && !proactiveWatch {
+                if finalStatus == "completed" {
+                    if !deliveredReplyInTask {
+                        deliveredReplyInTask = true
+                        emit("assistant.reply", ["step": step, "source": "reflect", "text": "已完成：\(goal)"])
+                    }
+                } else if !userCancelled && finalStatus != "noop" && !deliveredReplyInTask {
+                    let plan = withLock { lastReflectionValue?.nextActionPlan }
+                    emit("assistant.reply", [
+                        "step": step,
+                        "source": "status",
+                        "text": SkyDiveRuntime.describeIncompleteStatus(finalStatus, lastPlan: plan),
+                    ])
+                    deliveredReplyInTask = true
+                }
             }
 
             // Proactively rollover at idle watermark & warm-prefill the KV cache in background.

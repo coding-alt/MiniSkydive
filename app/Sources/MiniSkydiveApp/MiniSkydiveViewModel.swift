@@ -31,6 +31,12 @@ final class MiniSkydiveViewModel: ObservableObject {
     @Published var micLevel: Float = 0
     @Published var draftText: String = ""
     @Published var bubble: LiveBubble? = nil
+    /// Previous answers, newest first. A new reply never destroys an older one.
+    @Published var answerHistory: [LiveBubble] = []
+    /// Live speech transcript strip, visually separate from the persistent answer card.
+    @Published var voiceTranscript: LiveBubble? = nil
+    /// Dismissible error notice; errors never overwrite the current answer card.
+    @Published var errorNotice: ErrorNotice? = nil
     /// Small transient operation status ("正在打开页面…"), kept separate from the answer card.
     @Published var activityNote: String? = nil
     @Published var tasks: [TaskRecord] = []
@@ -73,8 +79,43 @@ final class MiniSkydiveViewModel: ObservableObject {
 
     private var bubbleDismissWork: DispatchWorkItem?
     private var activityNoteWork: DispatchWorkItem?
+    private var transcriptDismissWork: DispatchWorkItem?
     private var cancellables = Set<AnyCancellable>()
     var onToggleBarRequested: (() -> Void)?
+
+    private static let taskHistoryURL: URL = {
+        let fm = FileManager.default
+        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+        let dir = base.appendingPathComponent("MiniSkydive", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("task-history.json")
+    }()
+
+    private static func loadPersistedTasks() -> [TaskRecord] {
+        guard let data = try? Data(contentsOf: taskHistoryURL) else { return [] }
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        guard let list = try? dec.decode([TaskRecord].self, from: data) else { return [] }
+        // An "active" record from a previous launch can no longer be running.
+        return list.map { rec in
+            var r = rec
+            if r.state == "active" {
+                r.state = "stopped"
+                if r.failureReason == nil { r.failureReason = "应用已退出，任务中断" }
+            }
+            return r
+        }
+    }
+
+    private func persistTasks() {
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? enc.encode(tasks) {
+            try? data.write(to: Self.taskHistoryURL, options: .atomic)
+        }
+    }
 
     init() {
         self.driveMode = defaults.object(forKey: "ms.driveMode") == nil ? true : defaults.bool(forKey: "ms.driveMode")
@@ -88,6 +129,7 @@ final class MiniSkydiveViewModel: ObservableObject {
         let bootSettings = LocalAgentConfigStore.loadSettings(defaults: defaults)
         self.hasSavedLLMToken = !(bootSettings.llmToken ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         self.hasSavedASRToken = !(bootSettings.asrToken ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        self.tasks = Self.loadPersistedTasks()
 
         self.session = SkydiveSessionClient()
         self.session.delegate = self
@@ -111,6 +153,7 @@ final class MiniSkydiveViewModel: ObservableObject {
 
     func shutdown() {
         hotkeys.stop()
+        persistTasks()
         session.disconnect()
     }
 
@@ -222,6 +265,10 @@ final class MiniSkydiveViewModel: ObservableObject {
         if scope == "escape" {
             liveEnabled = false
             isSpeaking = false
+            clearVoiceTranscript()
+            showActivityNote("已停止监听，按 ⌥Space 可重新开启")
+        } else {
+            showActivityNote("已停止当前任务")
         }
     }
 
@@ -230,8 +277,24 @@ final class MiniSkydiveViewModel: ObservableObject {
         bubble = nil
     }
 
+    /// Step back to the previous answer without losing the current one.
+    func showPreviousAnswer() {
+        guard let previous = answerHistory.first else { return }
+        answerHistory.removeFirst()
+        if let current = bubble {
+            answerHistory.append(current)
+            if answerHistory.count > 30 { answerHistory.removeLast(answerHistory.count - 30) }
+        }
+        bubbleDismissWork?.cancel()
+        bubble = previous
+    }
+
+    func dismissErrorNotice() {
+        errorNotice = nil
+    }
+
     func rerunTask(_ task: TaskRecord) {
-        session.sendTaskAction("task.activate", taskId: task.id)
+        session.sendTaskAction("task.activate", taskId: task.id, title: task.title)
     }
 
     func dismissTask(_ task: TaskRecord) {
@@ -243,6 +306,7 @@ final class MiniSkydiveViewModel: ObservableObject {
 
     func clearCompletedTasks() {
         tasks.removeAll { !$0.isActive }
+        persistTasks()
     }
 
     func refreshPermissions() {
@@ -380,24 +444,51 @@ extension MiniSkydiveViewModel: SkydiveSessionDelegate {
 
     nonisolated func sessionDidReceiveTranscript(_ text: String, final: Bool) {
         Task { @MainActor in
-            // Voice transcripts stay in the compact card; the giant bottom caption platter
-            // is reserved for explicit `caption` overlay commands only.
-            self.presentBubble(
-                LiveBubble(text: text, isTranscript: true, isFinal: final, usesScreenCaption: false),
-                autoDismissAfter: final ? 4.5 : nil
-            )
+            // Live speech lives in its own strip and never replaces the persistent answer card.
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            self.voiceTranscript = LiveBubble(text: trimmed, isTranscript: true, isFinal: final, usesScreenCaption: false)
+            self.transcriptDismissWork?.cancel()
+            let delay: Double = final ? 2.2 : 4.5
+            let work = DispatchWorkItem {
+                self.voiceTranscript = nil
+            }
+            self.transcriptDismissWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        }
+    }
+
+    func clearVoiceTranscript() {
+        transcriptDismissWork?.cancel()
+        voiceTranscript = nil
+    }
+
+    func openSystemSettingsForError() {
+        guard let notice = errorNotice else { return }
+        switch notice.code {
+        case "mic": openPrivacyPane("Privacy_Microphone")
+        case "speech": openPrivacyPane("Privacy_SpeechRecognition")
+        default: openPrivacyPane("Privacy_ScreenCapture")
         }
     }
 
     nonisolated func sessionDidReceiveReply(_ text: String) {
         Task { @MainActor in
             self.clearActivityNote()
+            self.clearVoiceTranscript()
             // Answers stay on screen until the user closes them or a newer answer arrives:
-            // never auto-hide text the user may still be reading.
-            self.presentBubble(
-                LiveBubble(text: text, isTranscript: false, isFinal: true, usesScreenCaption: false),
-                autoDismissAfter: nil
-            )
+            // never auto-hide text the user may still be reading, and never drop the old one.
+            if let current = self.bubble {
+                if self.answerHistory.first?.id != current.id {
+                    self.answerHistory.removeAll { $0.id == current.id }
+                    self.answerHistory.insert(current, at: 0)
+                    if self.answerHistory.count > 30 {
+                        self.answerHistory.removeLast(self.answerHistory.count - 30)
+                    }
+                }
+            }
+            self.bubbleDismissWork?.cancel()
+            self.bubble = LiveBubble(text: text, isTranscript: false, isFinal: true, usesScreenCaption: false)
         }
     }
 
@@ -427,11 +518,17 @@ extension MiniSkydiveViewModel: SkydiveSessionDelegate {
                     self.tasks.removeLast(self.tasks.count - 60)
                 }
             }
+            // Keep newest activity first so history reads like a timeline.
+            if let idx = self.tasks.firstIndex(where: { $0.id == task.id }), idx != 0 {
+                let item = self.tasks.remove(at: idx)
+                self.tasks.insert(item, at: 0)
+            }
             if task.isActive {
                 self.activeTask = task
             } else if self.activeTask?.id == task.id {
                 self.activeTask = nil
             }
+            self.persistTasks()
         }
     }
 
@@ -449,18 +546,33 @@ extension MiniSkydiveViewModel: SkydiveSessionDelegate {
 
     nonisolated func sessionDidReceiveError(code: String, message: String) {
         Task { @MainActor in
-            let prefix: String
-            switch code {
-            case "mic": prefix = "麦克风"
-            case "speech": prefix = "语音识别"
-            case "audio": prefix = "音频"
-            case "runtime": prefix = "程序"
-            default: prefix = "提示"
-            }
-            self.presentBubble(
-                LiveBubble(text: "【\(prefix)】\(message)", isTranscript: false, isFinal: true, usesScreenCaption: false),
-                autoDismissAfter: 9.0
-            )
+            // Errors are surfaced in a dedicated dismissible notice and never replace an answer.
+            self.errorNotice = ErrorNotice(code: code, message: message)
+        }
+    }
+}
+
+struct ErrorNotice: Identifiable, Equatable {
+    let id = UUID()
+    let code: String
+    let message: String
+    let createdAt = Date()
+
+    var title: String {
+        switch code {
+        case "mic": return "麦克风"
+        case "speech": return "语音识别"
+        case "audio": return "音频"
+        case "runtime": return "程序"
+        case "instant": return "操作"
+        default: return "提示"
+        }
+    }
+
+    var needsSystemSettings: Bool {
+        switch code {
+        case "mic", "speech", "audio", "permission": return true
+        default: return false
         }
     }
 }

@@ -613,6 +613,30 @@ public enum ActionParser {
     public static func splitInlineCommands(_ rawLine: String) -> [String] {
         let line = cleanLine(rawLine)
         guard !line.isEmpty else { return [] }
+        // Semicolon-separated commands on one line (outside quoted arguments).
+        if line.contains(";") {
+            var segments: [String] = []
+            var buf = ""
+            var inQuote = false
+            var escaped = false
+            for ch in line {
+                if escaped { buf.append(ch); escaped = false; continue }
+                if ch == "\\" { buf.append(ch); escaped = true; continue }
+                if ch == "\"" { inQuote.toggle(); buf.append(ch); continue }
+                if ch == ";" && !inQuote {
+                    let seg = cleanLine(buf)
+                    if !seg.isEmpty { segments.append(seg) }
+                    buf = ""
+                    continue
+                }
+                buf.append(ch)
+            }
+            let tail = cleanLine(buf)
+            if !tail.isEmpty { segments.append(tail) }
+            if segments.count > 1 {
+                return segments.flatMap { splitInlineCommands($0) }
+            }
+        }
         var out: [String] = []
         var current = line
         var guardCount = 0

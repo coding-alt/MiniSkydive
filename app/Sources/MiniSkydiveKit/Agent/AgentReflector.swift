@@ -290,29 +290,66 @@ public final class PostActionReflector: @unchecked Sendable {
         }
         memory.recordUsage(res.usage)
 
-        let decision: ReflectionDecision
+        var finalRes = res
+        var extraElapsed: Double = 0
+        var rawForMemory = res.content
+        var decision: ReflectionDecision
         do {
             decision = try parseReflectionJSON(res.content)
         } catch {
-            decision = ReflectionDecision(
-                taskCompleted: false,
-                shouldContinue: false,
-                nextActionPlan: "invalid reflection JSON: \(error)"
+            // Malformed JSON: keep strict alternation in shared memory, store the bad reply,
+            // then ask once for a strict repair before degrading.
+            let badTrimmed = res.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            memory.appendAssistant(
+                badTrimmed.isEmpty ? "(empty response)" : badTrimmed,
+                tag: "\(tagPrefix)_invalid_reply"
             )
+            let repairPrompt = "[MODE: LOW_THINK_REFLECT]\n"
+                + "Your previous reply was not one valid JSON object (\(error)). "
+                + "Reply with ONLY a single strict JSON object using exact keys: "
+                + "{\"task_completed\": boolean, \"should_continue\": boolean, \"next_action_plan\": string}."
+            _ = memory.appendUser(repairPrompt, frame: nil, extraFrames: nil, tag: "\(tagPrefix)_repair_prompt")
+            do {
+                let retry = try await llm.reflectLowThinking(messages: memory.messages())
+                memory.recordUsage(retry.usage)
+                finalRes = retry
+                extraElapsed = retry.elapsedMs
+                do {
+                    decision = try parseReflectionJSON(retry.content)
+                    rawForMemory = retry.content
+                    print("[REFLECT-REPAIR] recovered strict JSON after one retry")
+                } catch {
+                    decision = ReflectionDecision(
+                        taskCompleted: false,
+                        shouldContinue: false,
+                        nextActionPlan: "模型返回格式异常，任务已暂停，可以重试。"
+                    )
+                    let retryTrimmed = retry.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                    rawForMemory = retryTrimmed.isEmpty ? decision.modelDumpJSON() : retryTrimmed
+                }
+            } catch {
+                // Network/cancel during repair: keep memory alternating and propagate.
+                memory.appendAssistant(
+                    "{\"task_completed\": false, \"should_continue\": false, \"next_action_plan\": \"interrupted by user\"}",
+                    tag: "\(tagPrefix)_repair_interrupted"
+                )
+                throw error
+            }
         }
 
         // Append the reflection JSON reply verbatim so the next fast-action call reuses 100% of this KV cache!
-        let trimmed = res.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = rawForMemory.trimmingCharacters(in: .whitespacesAndNewlines)
         let replyToStore = trimmed.isEmpty ? decision.modelDumpJSON() : trimmed
         memory.appendAssistant(replyToStore, tag: "\(tagPrefix)_reply")
 
+        let elapsedTotal = res.elapsedMs + extraElapsed
         return ReflectionReport(
             decision: decision,
             rawContent: replyToStore,
-            reasoningContent: res.reasoningContent,
-            elapsedMs: res.elapsedMs,
-            usage: res.usage,
-            messagesSent: messages.count,
+            reasoningContent: finalRes.reasoningContent,
+            elapsedMs: elapsedTotal,
+            usage: finalRes.usage,
+            messagesSent: memory.messages().count,
             evictedBeforeCall: evicted
         )
     }

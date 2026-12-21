@@ -63,19 +63,37 @@ public struct DisplayDescriptor: Codable, Equatable, Sendable {
     }
 }
 
-public struct TaskRecord: Identifiable, Equatable, Sendable {
+public struct TaskRecord: Identifiable, Equatable, Sendable, Codable {
     public let id: String
     public var title: String
     public var state: String // "active" | "done" | "stopped"
     public var notes: [String]
     public var updatedAt: Date
+    /// Final user-facing answer/summary delivered during this task.
+    public var reply: String?
+    /// Why the task did not finish successfully (step limit, paused, error, stopped).
+    public var failureReason: String?
+    /// Absolute path of a screen snapshot captured when the task finished.
+    public var snapshotPath: String?
 
-    public init(id: String, title: String, state: String, notes: [String] = [], updatedAt: Date = Date()) {
+    public init(
+        id: String,
+        title: String,
+        state: String,
+        notes: [String] = [],
+        updatedAt: Date = Date(),
+        reply: String? = nil,
+        failureReason: String? = nil,
+        snapshotPath: String? = nil
+    ) {
         self.id = id
         self.title = title
         self.state = state
         self.notes = notes
         self.updatedAt = updatedAt
+        self.reply = reply
+        self.failureReason = failureReason
+        self.snapshotPath = snapshotPath
     }
 
     public var isActive: Bool { state == "active" }
