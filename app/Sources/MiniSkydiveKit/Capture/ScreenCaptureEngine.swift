@@ -153,7 +153,25 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
     public var onError: ((String) -> Void)?
 
     public private(set) var latestFrameSize: CGSize = .zero
-    public private(set) var activeDisplayId: CGDirectDisplayID = CGMainDisplayID()
+    private let displayStateLock = NSLock()
+    private var _activeDisplayId: CGDirectDisplayID = CGMainDisplayID()
+    private var _activeDisplayBounds: CGRect = CGDisplayBounds(CGMainDisplayID())
+    public var activeDisplayId: CGDirectDisplayID {
+        displayStateLock.lock(); defer { displayStateLock.unlock() }
+        return _activeDisplayId
+    }
+    /// Logical (Quartz global) bounds of the display currently being captured.
+    public var activeDisplayBounds: CGRect {
+        displayStateLock.lock(); defer { displayStateLock.unlock() }
+        return _activeDisplayBounds
+    }
+
+    private func setActiveDisplay(id: CGDirectDisplayID, bounds: CGRect) {
+        displayStateLock.lock()
+        _activeDisplayId = id
+        _activeDisplayBounds = bounds
+        displayStateLock.unlock()
+    }
 
     private let sampleQueue = DispatchQueue(label: "ai.miniskydive.capture", qos: .userInitiated)
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
@@ -199,12 +217,13 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             let mainId = CGMainDisplayID()
-            guard let display = content.displays.first(where: { $0.displayID == mainId }) ?? content.displays.first else {
+            let preferredId = desiredDisplayId() ?? mainId
+            guard let display = content.displays.first(where: { $0.displayID == preferredId })
+                ?? content.displays.first(where: { $0.displayID == mainId })
+                ?? content.displays.first else {
                 onError?("没有找到可用的屏幕。")
                 return
             }
-            activeDisplayId = display.displayID
-
             let myPid = ProcessInfo.processInfo.processIdentifier
             let excludedApps: [SCRunningApplication] = includeOwnWindows
                 ? []
@@ -233,8 +252,81 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
             self.stream = scStream
             self.currentFilter = filter
             self.currentConfiguration = cfg
+            setActiveDisplay(id: display.displayID, bounds: CGDisplayBounds(display.displayID))
         } catch {
             onError?("无法查看屏幕，请确认已开启屏幕录制权限。")
+        }
+    }
+
+    /// Display hosting the frontmost app's front window. Returns nil when the frontmost app is
+    /// MiniSkydive itself (so our own panels never yank capture away from the task) or no window
+    /// can be resolved.
+    private func desiredDisplayId() -> CGDirectDisplayID? {
+        guard let front = NSWorkspace.shared.frontmostApplication else { return nil }
+        let ownPid = ProcessInfo.processInfo.processIdentifier
+        if front.processIdentifier == ownPid { return nil }
+        let infos = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        let frontPid = Int(front.processIdentifier)
+        for info in infos {
+            guard (info[kCGWindowOwnerPID as String] as? Int) == frontPid else { continue }
+            let layer = info[kCGWindowLayer as String] as? Int ?? 0
+            guard layer == 0 else { continue }
+            guard let bDict = info[kCGWindowBounds as String] as? [String: Any],
+                  let rect = CGRect(dictionaryRepresentation: bDict as CFDictionary),
+                  rect.width >= 80, rect.height >= 80 else { continue }
+            return Self.displayId(containing: rect)
+        }
+        return nil
+    }
+
+    private static func displayId(containing rect: CGRect) -> CGDirectDisplayID? {
+        var count: UInt32 = 0
+        guard CGGetOnlineDisplayList(0, nil, &count) == .success, count > 0 else { return nil }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetOnlineDisplayList(count, &ids, &count) == .success else { return nil }
+        var best: (id: CGDirectDisplayID, area: CGFloat)?
+        for id in ids {
+            let inter = CGDisplayBounds(id).intersection(rect)
+            let area = inter.isNull ? 0 : inter.width * inter.height
+            if area > (best?.area ?? 0) { best = (id, area) }
+        }
+        return best?.id
+    }
+
+    /// Switch capture (fresh screenshots + live stream) to the display containing the
+    /// frontmost app's window, so multi-monitor setups never leave the agent blind to a
+    /// browser/app that opened on another screen.
+    private func followFrontmostDisplayIfNeeded() async {
+        guard let want = desiredDisplayId(), want != activeDisplayId else { return }
+        do {
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            guard let display = content.displays.first(where: { $0.displayID == want }) else { return }
+            let myPid = ProcessInfo.processInfo.processIdentifier
+            let excludedApps: [SCRunningApplication] = includeOwnWindows
+                ? []
+                : content.applications.filter { $0.processID == myPid }
+            let filter = SCContentFilter(display: display, excludingApplications: excludedApps, exceptingWindows: [])
+            let cfg = SCStreamConfiguration()
+            let (outW, outH) = Self.scaledDimensions(width: display.width, height: display.height, maxEdge: maxEdge)
+            cfg.width = outW
+            cfg.height = outH
+            cfg.pixelFormat = kCVPixelFormatType_32BGRA
+            cfg.minimumFrameInterval = CMTime(value: 1, timescale: 8)
+            cfg.queueDepth = 3
+            cfg.showsCursor = true
+            diffEstimator.reset()
+            self.hasEmittedFirstFrame = false
+            lastEmitTime = 0
+            if let existing = stream {
+                try? await existing.updateContentFilter(filter)
+                try? await existing.updateConfiguration(cfg)
+            }
+            self.currentFilter = filter
+            self.currentConfiguration = cfg
+            latestFrameSize = CGSize(width: outW, height: outH)
+            setActiveDisplay(id: display.displayID, bounds: CGDisplayBounds(display.displayID))
+        } catch {
+            // Keep the current display; a failed switch is transient (e.g. space animation).
         }
     }
 
@@ -259,6 +351,7 @@ public final class ScreenCaptureEngine: NSObject, SCStreamOutput, SCStreamDelega
     /// static), which can leave post-action verification with a stale pre-action frame. This pull path
     /// always captures the current display so the runtime can confirm an action's real visual result.
     public func captureFreshFrame() async -> (Data, CapturedFrameMeta)? {
+        await followFrontmostDisplayIfNeeded()
         guard let filter = currentFilter, let cfg = currentConfiguration else { return nil }
         let image: CGImage
         do {

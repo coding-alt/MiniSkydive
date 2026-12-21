@@ -22,6 +22,7 @@ let earlyPartialSafeVerbs: Set<String> = overlayVerbs.union([
 ])
 let fastOutputInstruction = "Speed rules: start with the single most useful command immediately; emit only the next 1-3 commands you are confident about (one per line, at most 5), no prose and no thinking. "
     + "Stop the turn after any command that changes the screen a lot (open_app, open_url, navigation, dialogs, opening a menu) so you can inspect the fresh screenshot; only stream multiple on-screen overlay lines (pen/marker/circle/ellipse/label/caption with color=) up to `done`, or short deterministic sequences that do not depend on new screens. "
+    + "open_url/open_app is one-shot per task: never repeat the same open_url or open another browser afterwards; if the fresh screen still shows the old app, wait 1500 ONCE then operate the visible window. "
     + "Prefer the listed accessibility element commands (`press #N`, `type #N \"text\"`, `focus #N`) over pixel clicks whenever the target is listed. "
     + "Finish with `say \"...\"` + `done \"...\"` once the goal is verified on screen (never output `noop` to a direct user request)."
 
@@ -848,6 +849,9 @@ public final class SkyDiveRuntime: @unchecked Sendable {
     private let customExecutor: Bool
     private let frameProvider: FrameProvider?
     private let freshFrameProvider: FreshFrameProvider?
+    /// Logical bounds of the display currently captured (changes when capture follows the
+    /// frontmost app to another monitor). Used for AX element grounding.
+    public var displayBoundsProvider: (@Sendable () -> CGRect)?
 
     /// Event sink. Called from whichever task emits the event; the session dispatches to the main actor.
     public var onEvent: AgentEventCallback?
@@ -859,6 +863,7 @@ public final class SkyDiveRuntime: @unchecked Sendable {
     private let resumeGate = RuntimeResumeGate()
 
     private var latestFrameValue: ScreenFrame?
+    private var recentOpenedTargets: [String: Double] = [:]
     private var initialFrameRecorded = false
     private var frameSeq = 0
     private var activeTask: Task<[String: Any], Never>?
@@ -1699,6 +1704,66 @@ public final class SkyDiveRuntime: @unchecked Sendable {
         return keywords.contains { g.contains($0) }
     }
 
+    private static let browserAppNames: Set<String> = [
+        "safari", "google chrome", "chrome", "chromium", "firefox", "microsoft edge",
+        "edge", "arc", "brave browser", "opera",
+    ]
+
+    /// Normalized identity of an open_url/open_app command for duplicate suppression.
+    private static func openKey(for cmd: ActionCommand) -> String? {
+        let verb = cmd.verb.lowercased()
+        let raw = cmd.string("text").trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+        guard !raw.isEmpty else { return nil }
+        if verb == "open_url" {
+            var u = raw.lowercased()
+            if !u.contains("://") { u = "https://" + u }
+            if let c = u.components(separatedBy: "#").first { u = c }
+            while u.hasSuffix("/") { u.removeLast() }
+            return "url:" + u
+        }
+        if verb == "open_app" {
+            return "app:" + QuartzActionExecutor.resolveAppName(raw).lowercased()
+        }
+        return nil
+    }
+
+    private static func isBrowserOpenApp(_ cmd: ActionCommand) -> Bool {
+        guard cmd.verb.lowercased() == "open_app" else { return false }
+        let raw = cmd.string("text").lowercased()
+        let resolved = QuartzActionExecutor.resolveAppName(cmd.string("text")).lowercased()
+        return browserAppNames.contains(raw) || browserAppNames.contains(resolved)
+    }
+
+    private func openGuardBlockMessage(for cmd: ActionCommand) -> String? {
+        guard let key = Self.openKey(for: cmd) else { return nil }
+        let now = Date().timeIntervalSince1970
+        return withLock {
+            recentOpenedTargets = recentOpenedTargets.filter { now - $0.value < 60 }
+            if recentOpenedTargets[key] != nil {
+                return "already_opened: this target was already opened in this task; do NOT reopen — inspect the current screenshot, wait once if still loading, or operate the page/app directly."
+            }
+            if Self.isBrowserOpenApp(cmd), recentOpenedTargets["browser_page"] != nil {
+                return "browser_already_open: a web page was already opened with open_url; do NOT open or switch browsers — wait once if loading, then interact with the opened page (e.g. press arrow keys for a game)."
+            }
+            return nil
+        }
+    }
+
+    private func markOpened(_ cmd: ActionCommand) {
+        guard let key = Self.openKey(for: cmd) else { return }
+        let isWebURL: Bool = {
+            guard cmd.verb.lowercased() == "open_url" else { return false }
+            let raw = cmd.string("text").lowercased()
+            return raw.hasPrefix("http://") || raw.hasPrefix("https://") || raw.contains(".")
+        }()
+        let now = Date().timeIntervalSince1970
+        withLock {
+            recentOpenedTargets[key] = now
+            if isWebURL { recentOpenedTargets["browser_page"] = now }
+        }
+    }
+
     private static func detectCycle(_ sigs: [String]) -> Int {
         // Require the pattern to repeat three times in a row. A single duplicated
         // click (e.g. retrying a covered cell) is normal; only a real loop should
@@ -1767,7 +1832,13 @@ public final class SkyDiveRuntime: @unchecked Sendable {
         guard !cfg.agent.dryRun, let frame else { return ("", nil) }
         let t0 = ProcessInfo.processInfo.systemUptime
         let space = cfg.agent.coordSpace
-        guard let table = AXElementReader.read(frameWidth: frame.width, frameHeight: frame.height, coordSpace: space), !table.isEmpty else {
+        let bounds = displayBoundsProvider?() ?? QuartzActionExecutor.logicalDisplayBounds()
+        guard let table = AXElementReader.read(
+            frameWidth: frame.width,
+            frameHeight: frame.height,
+            coordSpace: space,
+            displayBounds: bounds
+        ), !table.isEmpty else {
             return ("", nil)
         }
         let elapsed = (ProcessInfo.processInfo.systemUptime - t0) * 1000.0
@@ -1979,6 +2050,7 @@ public final class SkyDiveRuntime: @unchecked Sendable {
         var fromReflect = false
         var postThinkFrames: [ScreenFrame] = []
         var finalStatus = "max_steps"
+        var deliveredReplyInTask = false
         var actedAny = !proactiveWatch && !earlyPartial
         var reflectionCount = 0
 
@@ -2192,6 +2264,13 @@ public final class SkyDiveRuntime: @unchecked Sendable {
                         emit("action.emit", ["step": step, "raw": cmd.raw, "verb": cmd.verb, "args": cmd.args])
                         let workerVerb = cmd.verb.lowercased()
                         let res: ActionResult
+                        if let blocked = self.openGuardBlockMessage(for: cmd) {
+                            print("[OPEN-GUARD] blocked duplicate \(cmd.raw)")
+                            res = ActionResult(command: cmd, ok: false, error: blocked, elapsedMs: 0, simulated: true)
+                            collector.append(res)
+                            emit("action.result", mergedDictionary(["step": step], res.toDict()))
+                            continue
+                        }
                         if workerVerb == "wait" {
                             res = await performWait(cmd)
                         } else if workerVerb == "press_el" || workerVerb == "focus_el" || workerVerb == "type_el" {
@@ -2242,11 +2321,13 @@ public final class SkyDiveRuntime: @unchecked Sendable {
                                 modelFrame: nil
                             )
                         }
+                        if res.ok { self.markOpened(cmd) }
                         collector.append(res)
                         emit("action.result", mergedDictionary(["step": step], res.toDict()))
                         if cmd.verb.lowercased() == "say" {
                             let txt = cmd.string("text").trimmingCharacters(in: .whitespacesAndNewlines)
                             if !txt.isEmpty {
+                                deliveredReplyInTask = true
                                 emit("assistant.reply", ["step": step, "source": "fast", "text": txt])
                             }
                         }
@@ -2845,6 +2926,7 @@ public final class SkyDiveRuntime: @unchecked Sendable {
                        sayCmd.verb.lowercased() == "say" {
                         let sayText = sayCmd.string("text")
                         if !sayText.isEmpty {
+                            deliveredReplyInTask = true
                             emit("assistant.reply", ["step": step, "text": sayText])
                             emit("action.emit", ["step": step, "raw": sayCmd.raw, "verb": sayCmd.verb, "args": sayCmd.args])
                             let sayRes = await executor.execute(
@@ -2856,6 +2938,9 @@ public final class SkyDiveRuntime: @unchecked Sendable {
                             emit("action.result", mergedDictionary(["step": step], sayRes.toDict()))
                             history.logActions(step: step, rawLines: sayCmd.raw, results: [sayRes], ttftMs: nil)
                         }
+                    }
+                    if !deliveredReplyInTask {
+                        emit("assistant.reply", ["step": step, "source": "reflect", "text": "已完成：\(goal)"])
                     }
                     finalStatus = "completed"
                     break

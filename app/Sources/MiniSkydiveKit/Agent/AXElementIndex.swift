@@ -249,6 +249,7 @@ public enum AXElementReader {
         frameWidth: Int,
         frameHeight: Int,
         coordSpace: String = "pixel",
+        displayBounds: CGRect = CGDisplayBounds(CGMainDisplayID()),
         limit: Int = 80,
         maxNodes: Int = 1200,
         timeBudgetMs: Double = 450
@@ -260,7 +261,7 @@ public enum AXElementReader {
         let pid = app.processIdentifier
         let root = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(root, 0.08)
-        let bounds = CGDisplayBounds(CGMainDisplayID())
+        let bounds = displayBounds
         guard bounds.width > 0, bounds.height > 0 else { return nil }
         let sx = CGFloat(frameWidth) / bounds.width
         let sy = CGFloat(frameHeight) / bounds.height

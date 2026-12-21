@@ -162,6 +162,9 @@ public final class AgentSession: @unchecked Sendable {
             }
         )
         self.runtime = runtime
+        runtime.displayBoundsProvider = { [weak self] in
+            self?.activeDisplayBounds ?? QuartzActionExecutor.logicalDisplayBounds()
+        }
         runtime.onEvent = { [weak self] ev in
             self?.handleRuntimeEvent(ev)
         }
@@ -182,6 +185,12 @@ public final class AgentSession: @unchecked Sendable {
     public var coordSpace: String {
         lock.lock(); defer { lock.unlock() }
         return currentCfg.agent.coordSpace
+    }
+
+    var activeDisplayBounds: CGRect {
+        guard let cap = screenCapture else { return QuartzActionExecutor.logicalDisplayBounds() }
+        let b = cap.activeDisplayBounds
+        return b.width > 0 && b.height > 0 ? b : QuartzActionExecutor.logicalDisplayBounds()
     }
 
     public var latestAppFrame: ScreenFrame? {
@@ -1365,6 +1374,9 @@ final class SessionActionExecutor: AgentActionExecuting, @unchecked Sendable {
 
     init(session: AgentSession) {
         self.session = session
+        local.displayBoundsProvider = { [weak session] in
+            session?.activeDisplayBounds ?? QuartzActionExecutor.logicalDisplayBounds()
+        }
     }
 
     func execute(
@@ -1463,7 +1475,7 @@ final class SessionActionExecutor: AgentActionExecuting, @unchecked Sendable {
         // All remaining GUI/keyboard/wait/done actions execute natively via QuartzActionExecutor.
         let useFrame = session.latestAppFrame ?? frame
         if verb == "click" || verb == "double_click" || verb == "right_click" || verb == "drag" {
-            let bounds = CGDisplayBounds(CGMainDisplayID())
+            let bounds = session.activeDisplayBounds
             let px = cmd.double(verb == "drag" ? "x1" : "x")
             let py = cmd.double(verb == "drag" ? "y1" : "y")
             let p = QuartzActionExecutor.coordsToLogical(

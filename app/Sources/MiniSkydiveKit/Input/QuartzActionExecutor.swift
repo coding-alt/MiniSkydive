@@ -64,9 +64,14 @@ public final class QuartzActionExecutor: @unchecked Sendable {
         "home": 115, "pageup": 116, "page_up": 116, "forwarddelete": 117, "del": 117,
         "end": 119, "pagedown": 121, "page_down": 121,
         "left": 123, "right": 124, "down": 125, "up": 126,
+        "arrowleft": 123, "arrowright": 124, "arrowdown": 125, "arrowup": 126,
+        "leftarrow": 123, "rightarrow": 124, "downarrow": 125, "uparrow": 126,
     ]
 
     public var appOpenWaitMs: Int = 0
+    /// Logical bounds of the display currently captured by ScreenCaptureEngine. When nil,
+    /// falls back to the main display.
+    public var displayBoundsProvider: (@Sendable () -> CGRect)?
     public init() {}
 
     // MARK: - App name resolution & display helpers
@@ -259,7 +264,7 @@ public final class QuartzActionExecutor: @unchecked Sendable {
             return result(ok: false, error: "accessibility_not_granted")
         }
 
-        let bounds = Self.logicalDisplayBounds()
+        let bounds = displayBoundsProvider?() ?? Self.logicalDisplayBounds()
         // execute Quartz on background queue to avoid blocking UI/async runtime
         let err: String? = await withCheckedContinuation { cont in
             DispatchQueue.global(qos: .userInteractive).async {
@@ -452,14 +457,18 @@ public final class QuartzActionExecutor: @unchecked Sendable {
         if !cleanedRaw.isEmpty && cleanedRaw != resolved { candidates.append(cleanedRaw) }
 
         // Fast path: the app is already running (possibly hidden/background): bring it to front,
-        // send a reopen event via `open -a` (so closed windows come back), then activate again.
+        // send a reopen event via `open -a` (so closed/minimized windows come back), then wait
+        // until a real on-screen window exists so the next screenshot actually shows it.
         if let running = runningApp(matchingAny: candidates) {
             await activateApp(running)
             _ = try? await runOpenCommand(["-a", candidates[0]], timeoutS: 0.45)
-            try? await Task.sleep(nanoseconds: 120_000_000)
+            try? await Task.sleep(nanoseconds: 100_000_000)
             let target = runningApp(matchingAny: candidates) ?? running
-            await activateApp(target)
-            try? await Task.sleep(nanoseconds: 180_000_000)
+            await foregroundApp(target, timeoutS: 1.2)
+            if !hasOnScreenWindow(pid: target.processIdentifier) {
+                _ = try? await runOpenCommand(["-a", candidates[0]], timeoutS: 0.5)
+                await foregroundApp(runningApp(matchingAny: candidates) ?? target, timeoutS: 1.2)
+            }
             return
         }
 
@@ -483,20 +492,58 @@ public final class QuartzActionExecutor: @unchecked Sendable {
             throw NSError(domain: "MiniSkydive", code: 21, userInfo: [NSLocalizedDescriptionKey: "Failed to open app '\(rawName)': \(lastErr.isEmpty ? "not found" : lastErr)"])
         }
 
-        // Wait briefly for the process to appear, then explicitly foreground it so a cold launch
-        // (e.g. Calculator/飞书) lands in front of other windows before we screenshot.
-        let deadline = Date().addingTimeInterval(1.6)
+        // Wait for the process to appear, then explicitly foreground it and wait for its first
+        // window so a cold launch (Safari, Calculator, 飞书…) is visibly on screen before capture.
+        let deadline = Date().addingTimeInterval(3.0)
         while Date() < deadline {
             if let app = runningApp(matchingAny: candidates) {
-                await activateApp(app)
-                try? await Task.sleep(nanoseconds: 260_000_000)
-                await activateApp(app)
+                await foregroundApp(app, timeoutS: 1.6)
                 return
             }
-            try? await Task.sleep(nanoseconds: 50_000_000)
+            try? await Task.sleep(nanoseconds: 60_000_000)
         }
         // LaunchServices accepted the open request; give slow apps a little more time.
         try? await Task.sleep(nanoseconds: 200_000_000)
+    }
+
+    /// Unhide, unminimize, activate and wait (bounded) until the app owns a real on-screen window.
+    private func foregroundApp(_ app: NSRunningApplication, timeoutS: Double) async {
+        unminimizeWindows(of: app)
+        await activateApp(app)
+        let deadline = Date().addingTimeInterval(max(0.05, timeoutS))
+        while Date() < deadline {
+            if hasOnScreenWindow(pid: app.processIdentifier) { return }
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            await activateApp(app)
+        }
+        await activateApp(app)
+    }
+
+    private func hasOnScreenWindow(pid: pid_t) -> Bool {
+        let infos = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        for info in infos {
+            guard (info[kCGWindowOwnerPID as String] as? Int) == Int(pid) else { continue }
+            let layer = info[kCGWindowLayer as String] as? Int ?? 0
+            guard layer == 0 else { continue }
+            if let bDict = info[kCGWindowBounds as String] as? [String: Any],
+               let r = CGRect(dictionaryRepresentation: bDict as CFDictionary),
+               r.width >= 120, r.height >= 80 { return true }
+        }
+        return false
+    }
+
+    private func unminimizeWindows(of app: NSRunningApplication) {
+        let axApp = AXUIElementCreateApplication(app.processIdentifier)
+        var val: AnyObject?
+        guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &val) == .success,
+              let windows = val as? [AXUIElement] else { return }
+        for w in windows {
+            var m: AnyObject?
+            if AXUIElementCopyAttributeValue(w, kAXMinimizedAttribute as CFString, &m) == .success,
+               (m as? Bool) == true {
+                AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+            }
+        }
     }
 
     private func runningApp(matchingAny names: [String]) -> NSRunningApplication? {
@@ -523,8 +570,24 @@ public final class QuartzActionExecutor: @unchecked Sendable {
         var url = rawURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
         guard !url.isEmpty else { throw NSError(domain: "MiniSkydive", code: 22, userInfo: [NSLocalizedDescriptionKey: "open_url requires a non-empty URL"]) }
         if !url.contains("://") { url = "https://" + url }
+        let workspace = NSWorkspace.shared
+        if let parsed = URL(string: url), let appURL = workspace.urlForApplication(toOpen: parsed) {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            do {
+                let app = try await workspace.open([parsed], withApplicationAt: appURL, configuration: config)
+                await foregroundApp(app, timeoutS: 1.4)
+                return
+            } catch {
+                // fall through to /usr/bin/open below
+            }
+        }
         if let res = try await runOpenCommand([url], timeoutS: 0.7), res.0 != 0 {
             throw NSError(domain: "MiniSkydive", code: 23, userInfo: [NSLocalizedDescriptionKey: "Failed to open URL '\(url)': \(res.2.trimmingCharacters(in: .whitespacesAndNewlines))"])
+        } else if let parsed = URL(string: url),
+                  let appURL = workspace.urlForApplication(toOpen: parsed),
+                  let app = workspace.runningApplications.first(where: { $0.bundleURL == appURL }) {
+            await foregroundApp(app, timeoutS: 1.2)
         }
     }
 
