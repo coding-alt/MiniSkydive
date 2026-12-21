@@ -306,9 +306,9 @@ public final class AgentSession: @unchecked Sendable {
         cb?(ev)
     }
 
-    func setLabel(_ label: String, detail: String? = nil) {
+    func setLabel(_ label: String, detail: String? = nil, force: Bool = false) {
         lock.lock()
-        let changed = (label != statusLabel || detail != statusDetail)
+        let changed = force || (label != statusLabel || detail != statusDetail)
         if changed {
             statusLabel = label
             statusDetail = detail
@@ -675,7 +675,9 @@ public final class AgentSession: @unchecked Sendable {
             provider = "skydive:\(cfg.vad.backend)+\(modelTail)"
         }
         emit("live.state", ["on": true, "provider": provider, "fps": 1.0])
-        setLabel("聆听中")
+        // Force the label event: the initial in-memory label is already "聆听中",
+        // but the UI still needs this event to enter the listening state badge.
+        setLabel("聆听中", force: true)
     }
 
     /// Initialize a freshly-created session in the paused (live OFF) state without emitting events.

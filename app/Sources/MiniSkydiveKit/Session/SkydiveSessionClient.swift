@@ -40,10 +40,10 @@ public final class SkydiveSessionClient: NSObject, @unchecked Sendable {
     private var includeOwnWindows: Bool = false
     private var isStopped: Bool = true
     private var lastLevelReportTime: CFAbsoluteTime = 0
-    // Local energy endpointing for the Apple speech recognizer (finalize fast on silence)
-    private var asrVadSpeaking = false
-    private var asrVadSpeechStart: CFAbsoluteTime = 0
-    private var asrVadSilenceStart: CFAbsoluteTime = 0
+    // SFSpeechRecognizer only delivers the final transcript after endAudio(). Partial
+    // transcripts arrive while the user speaks, so finalize an utterance after a short
+    // quiet period with no new partial text (robust against varying mic levels/AEC).
+    private var speechIdleFinalizeWork: DispatchWorkItem?
 
     /// Normalize legacy local/system aliases to the Apple-native mode name.
     public static func normalizedASRMode(_ raw: String) -> String {
@@ -147,6 +147,7 @@ public final class SkydiveSessionClient: NSObject, @unchecked Sendable {
         session = nil
         let loadedSettings = settings
         stateLock.unlock()
+        cancelAppleSpeechIdleFinalize()
         speechRecognizer.stop()
         micCapture.stop()
         if let old { Task { await old.shutdown() } }
@@ -190,6 +191,7 @@ public final class SkydiveSessionClient: NSObject, @unchecked Sendable {
 
     public func disconnect() {
         isStopped = true
+        cancelAppleSpeechIdleFinalize()
         speechRecognizer.stop()
         micCapture.stop()
         Task { await screenCapture.stop() }
@@ -298,7 +300,6 @@ public final class SkydiveSessionClient: NSObject, @unchecked Sendable {
             if Self.isAppleASRMode(mode) {
                 // Apple Speech Framework recognizes locally in-app; no PCM needs to leave the process.
                 self.speechRecognizer.append(pcmData: pcmData)
-                self.feedAppleASREndpointing(pcmData)
             } else {
                 liveSession.handleAudioChunk(pcmData)
             }
@@ -317,56 +318,6 @@ public final class SkydiveSessionClient: NSObject, @unchecked Sendable {
         }
     }
 
-    /// Energy VAD over 24 kHz PCM16 mic chunks: when the user has been silent for
-    /// ~380 ms after speaking, finalize the Apple speech utterance immediately.
-    private func feedAppleASREndpointing(_ pcmData: Data) {
-        let db = Self.pcmDbfs16(pcmData)
-        let now = CFAbsoluteTimeGetCurrent()
-        stateLock.lock()
-        let armed = wantLive && !isStopped && !micCapture.isMuted && Self.isAppleASRMode(_asrMode)
-        var fire = false
-        if armed {
-            if db >= -42.0 {
-                if !asrVadSpeaking {
-                    asrVadSpeaking = true
-                    asrVadSpeechStart = now
-                }
-                asrVadSilenceStart = 0
-            } else if asrVadSpeaking {
-                if asrVadSilenceStart == 0 { asrVadSilenceStart = now }
-                if now - asrVadSilenceStart >= 0.38, now - asrVadSpeechStart >= 0.08 {
-                    asrVadSpeaking = false
-                    asrVadSilenceStart = 0
-                    fire = true
-                }
-            }
-        } else {
-            asrVadSpeaking = false
-            asrVadSilenceStart = 0
-        }
-        stateLock.unlock()
-        if fire {
-            speechRecognizer.finishUtterance()
-        }
-    }
-
-    private static func pcmDbfs16(_ data: Data) -> Double {
-        let sampleCount = data.count / 2
-        guard sampleCount > 0 else { return -120.0 }
-        var sumSquares = 0.0
-        data.withUnsafeBytes { raw in
-            let bytes = raw.bindMemory(to: UInt8.self)
-            let n = min(sampleCount, raw.count / 2)
-            for i in 0..<n {
-                let bits = UInt16(bytes[i * 2]) | (UInt16(bytes[i * 2 + 1]) << 8)
-                let v = Double(Int16(bitPattern: bits)) / 32768.0
-                sumSquares += v * v
-            }
-        }
-        let rms = (sumSquares / Double(sampleCount)).squareRoot()
-        return 20.0 * log10(max(rms, 1e-6))
-    }
-
     /// A headset or microphone was plugged in / removed: restart capture with the
     /// current default input so voice becomes available automatically without relaunch.
     private func handleAudioInputDevicesChanged() {
@@ -381,6 +332,29 @@ public final class SkydiveSessionClient: NSObject, @unchecked Sendable {
         if appleMode, liveSession != nil, MicCaptureEngine.hasAudioInputDevice() {
             startAppleSpeechRecognition()
         }
+    }
+
+    /// Reset the end-of-utterance timer whenever a new partial transcript arrives.
+    private func noteAppleSpeechPartial(_ text: String) {
+        speechIdleFinalizeWork?.cancel()
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let endsSentence = trimmed.hasSuffix("。") || trimmed.hasSuffix("！") || trimmed.hasSuffix("？") || trimmed.hasSuffix(".") || trimmed.hasSuffix("!") || trimmed.hasSuffix("?")
+        let delay: Double = endsSentence ? 0.7 : 1.25
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.stateLock.lock()
+            let active = !self.isStopped && self.wantLive && Self.isAppleASRMode(self._asrMode) && !self.micCapture.isMuted
+            self.stateLock.unlock()
+            guard active else { return }
+            self.speechRecognizer.finishUtterance()
+        }
+        speechIdleFinalizeWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func cancelAppleSpeechIdleFinalize() {
+        speechIdleFinalizeWork?.cancel()
+        speechIdleFinalizeWork = nil
     }
 
     private func startAppleSpeechRecognition() {
@@ -401,10 +375,12 @@ public final class SkydiveSessionClient: NSObject, @unchecked Sendable {
                 let active = !self.isStopped && self.wantLive && Self.isAppleASRMode(self._asrMode)
                 self.stateLock.unlock()
                 guard active, let liveSession else { return }
+                self.noteAppleSpeechPartial(cleaned)
                 liveSession.handleExternalTranscript(cleaned, final: false)
             },
             onFinal: { [weak self] text in
                 guard let self else { return }
+                self.cancelAppleSpeechIdleFinalize()
                 let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !cleaned.isEmpty else { return }
                 self.stateLock.lock()
@@ -415,7 +391,9 @@ public final class SkydiveSessionClient: NSObject, @unchecked Sendable {
                 liveSession.handleExternalTranscript(cleaned, final: true)
             },
             onError: { [weak self] message in
-                self?.notifyMain { $0.sessionDidReceiveError(code: "speech", message: message) }
+                guard let self else { return }
+                self.cancelAppleSpeechIdleFinalize()
+                self.notifyMain { $0.sessionDidReceiveError(code: "speech", message: message) }
             }
         )
     }
@@ -461,6 +439,7 @@ public final class SkydiveSessionClient: NSObject, @unchecked Sendable {
                     startAppleSpeechRecognition()
                 }
             } else {
+                cancelAppleSpeechIdleFinalize()
                 speechRecognizer.stop()
             }
             notifyMain { $0.sessionDidChangeLiveState(on, provider: d["provider"] as? String) }

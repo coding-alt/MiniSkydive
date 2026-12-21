@@ -17,7 +17,7 @@ public final class MicCaptureEngine {
     /// Fired (debounced, off the main thread) when audio input hardware changes,
     /// e.g. a headset is plugged in or removed.
     public var onInputDevicesChanged: (() -> Void)?
-    public var echoCancellation: Bool = true
+    public var echoCancellation: Bool = false
 
     private struct RenderPipeline {
         let converter: AVAudioConverter
@@ -39,6 +39,7 @@ public final class MicCaptureEngine {
     private var pipeline: RenderPipeline?
     private let targetFormat: AVAudioFormat
     private var deviceListeners: [(AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
+    private var lastDefaultInputDevice: AudioDeviceID = 0
     private var pendingDeviceNotification: DispatchWorkItem?
 
     public init() {
@@ -48,6 +49,7 @@ public final class MicCaptureEngine {
             channels: 1,
             interleaved: true
         )!
+        self.lastDefaultInputDevice = Self.currentDefaultInputDeviceID()
         installAudioDeviceListeners()
     }
 
@@ -282,29 +284,42 @@ public final class MicCaptureEngine {
 
     // MARK: Audio device hot-plug notifications
 
+    private static func currentDefaultInputDeviceID() -> AudioDeviceID {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var deviceID = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        let status = AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &deviceID
+        )
+        return status == noErr ? deviceID : AudioDeviceID(kAudioObjectUnknown)
+    }
+
     private func installAudioDeviceListeners() {
-        let selectors: [AudioObjectPropertySelector] = [
-            kAudioHardwarePropertyDefaultInputDevice,
-            kAudioHardwarePropertyDevices,
-        ]
-        let system = AudioObjectID(kAudioObjectSystemObject)
-        for selector in selectors {
-            var address = AudioObjectPropertyAddress(
-                mSelector: selector,
-                mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain
-            )
-            let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-                self?.scheduleInputDevicesChangedNotification()
-            }
-            if AudioObjectAddPropertyListenerBlock(system, &address, deviceQueue, block) == noErr {
-                deviceListeners.append((address, block))
-            }
+        // Listen ONLY to the default-input-device selector and ignore notifications that do not
+        // actually change it. AVAudioEngine voice-processing setup itself can poke CoreAudio and
+        // listening to the broad device list caused an endless restart -> no audio chunks loop.
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.scheduleInputDevicesChangedNotification()
+        }
+        if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, deviceQueue, block) == noErr {
+            deviceListeners.append((address, block))
         }
     }
 
-    /// Runs on `deviceQueue`; debounce bursts of CoreAudio notifications.
+    /// Runs on `deviceQueue`; ignores self-triggered notifications and debounces bursts.
     private func scheduleInputDevicesChangedNotification() {
+        let current = Self.currentDefaultInputDeviceID()
+        guard current != lastDefaultInputDevice else { return }
+        lastDefaultInputDevice = current
         pendingDeviceNotification?.cancel()
         let work = DispatchWorkItem { [weak self] in
             self?.onInputDevicesChanged?()
