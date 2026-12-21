@@ -1684,6 +1684,21 @@ public final class SkyDiveRuntime: @unchecked Sendable {
 
     // MARK: - Core goal loop
 
+    /// Heuristic: does this request ask to operate desktop apps/files rather than a pure chat reply?
+    static func goalLooksLikeDesktopAction(_ goal: String) -> Bool {
+        let g = goal.lowercased()
+        let keywords = [
+            "打开", "启动", "点击", "点一下", "点这里", "双击", "右键", "输入", "打字", "搜索", "搜一下",
+            "查一下", "查询", "查找", "计算", "算一下", "算下", "乘以", "除以", "计算器", "备忘录",
+            "浏览器", "微信", "飞书", "小红书", "百度", "谷歌", "画一个", "绘制", "圈出", "标注",
+            "滚动", "往下滚", "往上滚", "翻页", "下一页", "上一页", "玩", "扫雷", "2048", "新建",
+            "创建", "发送", "发给", "回复", "删除", "保存", "下载", "安装", "设置", "切换", "关闭",
+            "退出", "清空", "清除", "读出来", "念出来", "把结果", "整理", "总结", "新闻", "天气",
+            "open ", "click", "type ", "search", "scroll", "play", "calculate", "calculator",
+        ]
+        return keywords.contains { g.contains($0) }
+    }
+
     private static func detectCycle(_ sigs: [String]) -> Int {
         // Require the pattern to repeat three times in a row. A single duplicated
         // click (e.g. retrying a covered cell) is normal; only a real loop should
@@ -2376,11 +2391,17 @@ public final class SkyDiveRuntime: @unchecked Sendable {
                     emit("task.started", ["goal": "[Proactive] \(String(firstSummary.prefix(80)))", "source": "screen_watch"])
                 }
 
+                let isOverlayResult: (ActionResult) -> Bool = { r in
+                    let v = r.command.verb.lowercased()
+                    if overlayVerbs.contains(v) { return true }
+                    if (v == "circle" || v == "ellipse"), r.command.args["color"] != nil { return true }
+                    return false
+                }
                 let hadGuiAction = stepResults.contains { r in
                     let v = r.command.verb.lowercased()
-                    return !["say", "done", "noop", "escalate"].contains(v) && !overlayVerbs.contains(v)
+                    return !["say", "done", "noop", "escalate"].contains(v) && !isOverlayResult(r)
                 }
-                let hadOverlay = stepResults.contains { overlayVerbs.contains($0.command.verb.lowercased()) }
+                let hadOverlay = stepResults.contains(where: isOverlayResult)
                 anyOverlayInTask = anyOverlayInTask || hadOverlay
                 let isPureWait = !stepResults.isEmpty && stepResults.allSatisfy { $0.command.verb.lowercased() == "wait" }
                 let fastEscalated = stepResults.contains { $0.command.verb.lowercased() == "escalate" }
@@ -2478,30 +2499,36 @@ public final class SkyDiveRuntime: @unchecked Sendable {
                     continue
                 }
 
-                // Smart reflection policy.
+                // Correctness-first reflection policy.
                 let hadError = burstResults.contains { !$0.ok }
                 let hitBurstCap = (burstSteps >= max(1, cfg.agent.fastBurstMaxSteps)) && !fastEmittedDone
                 let emptyStop = stepResults.isEmpty
+                let goalNeedsAction = !proactiveWatch && SkyDiveRuntime.goalLooksLikeDesktopAction(goal)
                 let fastGaveUpNoop = !hasRealAction && !proactiveWatch && !fastEmittedDone
-                // A clean explicit `done` after real actions needs no slow re-verification:
-                // waiting 3-5s for a low-think grader after the task already finished was the
-                // single largest fixed cost per task.
-                let doneClean = fastEmittedDone
+                // Only pure conversational replies (no GUI operations and no desktop-action goal)
+                // may skip verification. Any task touching the desktop or asking for app actions
+                // is checked by the fast verifier before being called completed.
+                let pureConversationDone = fastEmittedDone
                     && !hadError
                     && !fastEscalated
                     && cycleLen == 0
                     && !repeatedSameAction
-                // Answer-only turn (say/card-like reply or on-screen drawing with no GUI action):
-                // finish immediately instead of spending a slow reflection round or another turn.
+                    && !goalNeedsAction
+                    && !anyGuiInTask
+                let doneClean = pureConversationDone
+                let overlayOnlyTask = anyOverlayInTask && !anyGuiInTask
+                // Answer-only turn: drawings (overlay) or a plain reply to a non-action question finish
+                // without another planner round. Never finish an action goal on words alone.
                 let answerOnly: Bool = {
                     guard !stepResults.isEmpty, !fastEmittedDone, !fastEscalated else { return false }
-                    let answerVerbs: Set<String> = ["say", "pen", "marker", "label", "caption", "circle", "ellipse", "stroke"]
+                    let drawVerbs: Set<String> = ["pen", "marker", "label", "caption", "circle", "ellipse", "stroke"]
+                    let answerVerbs = drawVerbs.union(["say"])
                     let allowed = answerVerbs.union(["noop", "clear"])
                     let verbs = stepResults.map { $0.command.verb.lowercased() }
                     guard verbs.allSatisfy({ allowed.contains($0) }) else { return false }
                     guard verbs.contains(where: { answerVerbs.contains($0) }) else { return false }
-                    // Reject short acknowledgement preambles ("好的，我来…") unless an action accompanies them;
-                    // only answer-only turns whose say looks final auto-complete.
+                    if verbs.contains(where: { drawVerbs.contains($0) }) { return true }
+                    guard !goalNeedsAction else { return false }
                     if let say = stepResults.first(where: { $0.command.verb.lowercased() == "say" })?.command.string("text") {
                         let t = say.trimmingCharacters(in: .whitespacesAndNewlines)
                         let prefaces = ["好的，我来", "好的,我来", "好的我来", "好，我来", "我来帮你", "我来帮", "我来搜索", "我先", "正在", "稍等", "请稍等", "没问题，我", "收到"]
@@ -2521,14 +2548,20 @@ public final class SkyDiveRuntime: @unchecked Sendable {
                     break
                 }
 
-                // Reflection is now an exception path only (error / loop / noop / burst cap / explicit
-                // escalate), never triggered merely because a task contained GUI actions, and at most once.
-                let exceptional = fastEscalated || fastGaveUpNoop || hadError || repeatedSameAction || hitBurstCap || emptyStop || (isPureWait && consecutiveWaits >= 3)
-                var needsReflect = !doneClean && (cfg.agent.reflectMode.lowercased() == "always" || exceptional) && reflectionCount < 1
+                let exceptional = fastEscalated
+                    || fastGaveUpNoop
+                    || hadError
+                    || repeatedSameAction
+                    || hitBurstCap
+                    || emptyStop
+                    || (isPureWait && consecutiveWaits >= 3)
+                    || (goalNeedsAction && !fastEmittedDone && !hadGuiAction)
+                    || (fastEmittedDone && (goalNeedsAction || anyGuiInTask))
+                let maxReflections = 2
+                var needsReflect = !doneClean && (cfg.agent.reflectMode.lowercased() == "always" || exceptional) && reflectionCount < maxReflections
 
-                // ScreenCaptureKit excludes our HUD, so the reflector cannot verify it visually.
-                if anyOverlayInTask
-                    && !anyGuiInTask
+                // ScreenCaptureKit excludes our HUD, so the reflector cannot verify overlay-only work.
+                if overlayOnlyTask
                     && !hadError
                     && !fastEscalated
                     && (fastEmittedDone || (!hadGuiAction && hadOverlay)) {
@@ -2550,7 +2583,9 @@ public final class SkyDiveRuntime: @unchecked Sendable {
                         "actions": stepResults.map { $0.toDict() },
                         "reflection": NSNull(),
                     ])
-                    finalStatus = "completed"
+                    let verifiedConversation = fastEmittedDone && (doneClean || overlayOnlyTask || proactiveWatch)
+                    let overlayDone = fastEmittedDone && overlayOnlyTask && !hadError && !fastEscalated
+                    finalStatus = (verifiedConversation || overlayDone || (fastEmittedDone && !goalNeedsAction && !anyGuiInTask)) ? "completed" : "stopped"
                     break
                 }
 

@@ -441,6 +441,9 @@ public final class QuartzActionExecutor: @unchecked Sendable {
 
     // MARK: - App / URL open
 
+    /// Launch or foreground an application. Works for cold launches AND already-running apps
+    /// (hidden, minimized or behind other windows): after `/usr/bin/open -a`, the process is
+    /// located via NSWorkspace and explicitly activated on the main thread. All waits are bounded.
     private func openApp(_ rawName: String) async throws {
         let resolved = Self.resolveAppName(rawName)
         guard !resolved.isEmpty else { throw NSError(domain: "MiniSkydive", code: 20, userInfo: [NSLocalizedDescriptionKey: "open_app requires a non-empty app name"]) }
@@ -448,26 +451,71 @@ public final class QuartzActionExecutor: @unchecked Sendable {
         var candidates = [resolved]
         if !cleanedRaw.isEmpty && cleanedRaw != resolved { candidates.append(cleanedRaw) }
 
+        // Fast path: the app is already running (possibly hidden/background): bring it to front,
+        // send a reopen event via `open -a` (so closed windows come back), then activate again.
+        if let running = runningApp(matchingAny: candidates) {
+            await activateApp(running)
+            _ = try? await runOpenCommand(["-a", candidates[0]], timeoutS: 0.45)
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            let target = runningApp(matchingAny: candidates) ?? running
+            await activateApp(target)
+            try? await Task.sleep(nanoseconds: 180_000_000)
+            return
+        }
+
         var lastErr = ""
-        var launched = false
+        var launchedName = ""
         for name in candidates {
-            // Non-blocking launch: `open -a` hands off to LaunchServices and normally exits
-            // in a few ms. Never run AppleScript `activate` or wait for the app to finish
-            // launching — a cold app (e.g. 飞书) could otherwise block this step for 9+ seconds.
-            if let res = try await runOpenCommand(["-a", name], timeoutS: 0.7) {
+            // `open -a` hands off to LaunchServices and normally exits in a few ms; never run
+            // blocking AppleScript activation or wait for the app's UI to finish launching.
+            if let res = try await runOpenCommand(["-a", name], timeoutS: 0.6) {
                 if res.0 == 0 {
-                    launched = true
+                    launchedName = name
                     break
                 }
                 lastErr = res.2.trimmingCharacters(in: .whitespacesAndNewlines)
             } else {
-                // Still alive after the short grace window: LaunchServices accepted it; move on.
-                launched = true
+                launchedName = name
                 break
             }
         }
-        guard launched else {
+        guard !launchedName.isEmpty else {
             throw NSError(domain: "MiniSkydive", code: 21, userInfo: [NSLocalizedDescriptionKey: "Failed to open app '\(rawName)': \(lastErr.isEmpty ? "not found" : lastErr)"])
+        }
+
+        // Wait briefly for the process to appear, then explicitly foreground it so a cold launch
+        // (e.g. Calculator/飞书) lands in front of other windows before we screenshot.
+        let deadline = Date().addingTimeInterval(1.6)
+        while Date() < deadline {
+            if let app = runningApp(matchingAny: candidates) {
+                await activateApp(app)
+                try? await Task.sleep(nanoseconds: 260_000_000)
+                await activateApp(app)
+                return
+            }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        // LaunchServices accepted the open request; give slow apps a little more time.
+        try? await Task.sleep(nanoseconds: 200_000_000)
+    }
+
+    private func runningApp(matchingAny names: [String]) -> NSRunningApplication? {
+        let keys = Set(names.map { $0.lowercased() })
+        let ownPid = ProcessInfo.processInfo.processIdentifier
+        return NSWorkspace.shared.runningApplications.first { app in
+            guard app.processIdentifier != ownPid else { return false }
+            let bundle = app.bundleURL?.deletingPathExtension().lastPathComponent.lowercased() ?? ""
+            let exe = app.executableURL?.lastPathComponent.lowercased() ?? ""
+            let localized = app.localizedName?.lowercased() ?? ""
+            let dir = app.executableURL?.deletingLastPathComponent().lastPathComponent.lowercased() ?? ""
+            return keys.contains(bundle) || keys.contains(exe) || keys.contains(localized) || keys.contains(dir)
+        }
+    }
+
+    private func activateApp(_ app: NSRunningApplication) async {
+        await MainActor.run {
+            if app.isHidden { app.unhide() }
+            _ = app.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
         }
     }
 

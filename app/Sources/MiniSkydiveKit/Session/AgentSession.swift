@@ -333,6 +333,21 @@ public final class AgentSession: @unchecked Sendable {
         lock.lock(); stepFastSaid = true; lock.unlock()
     }
 
+    /// Ensure the user always sees a result even when the model ends with only
+    /// `done "summary"` (no preceding `say`). Delivers the summary as a reply bubble once.
+    func handleDoneSummary(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        lock.lock()
+        let alreadySaid = stepFastSaid
+        lock.unlock()
+        guard !alreadySaid else { return }
+        print("[DONE-SUMMARY] \(trimmed)")
+        markFastSaid()
+        emit("say", ["text": trimmed])
+        appendTaskNote(trimmed)
+    }
+
     func appendTaskNote(_ note: String) {
         lock.lock()
         if let aid = activeTaskId, var rec = tasks[aid] {
@@ -1368,6 +1383,12 @@ final class SessionActionExecutor: AgentActionExecuting, @unchecked Sendable {
 
         if verb == "noop" || verb == "escalate" {
             return ActionResult(command: cmd, ok: true, elapsedMs: 0, simulated: dryRun)
+        }
+
+        if verb == "done" {
+            let summary = cmd.string("text").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !dryRun { session.handleDoneSummary(summary) }
+            return ActionResult(command: cmd, ok: true, elapsedMs: elapsedMs(), simulated: dryRun)
         }
 
         // Visual-only overlay commands never wait for an OS acknowledgement.
