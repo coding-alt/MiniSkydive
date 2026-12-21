@@ -43,6 +43,25 @@ final class MiniSkydiveViewModel: ObservableObject {
     @Published var tasks: [TaskRecord] = []
     @Published var activeTask: TaskRecord? = nil
 
+    // Voice announcement settings
+    @Published var ttsEnabled: Bool {
+        didSet {
+            defaults.set(ttsEnabled, forKey: "ms.ttsEnabled")
+            syncTTS()
+        }
+    }
+    @Published var ttsProvider: String {
+        didSet {
+            defaults.set(ttsProvider, forKey: "ms.ttsProvider")
+            syncTTS()
+        }
+    }
+    @Published var ttsEdgeVoice: String {
+        didSet {
+            defaults.set(ttsEdgeVoice, forKey: "ms.ttsEdgeVoice")
+            syncTTS()
+        }
+    }
     // Persisted configuration
     @Published var driveMode: Bool {
         didSet {
@@ -119,6 +138,9 @@ final class MiniSkydiveViewModel: ObservableObject {
     }
 
     init() {
+        self.ttsEnabled = defaults.object(forKey: "ms.ttsEnabled") == nil ? true : defaults.bool(forKey: "ms.ttsEnabled")
+        self.ttsProvider = defaults.string(forKey: "ms.ttsProvider") ?? "edge"
+        self.ttsEdgeVoice = defaults.string(forKey: "ms.ttsEdgeVoice") ?? SpeechAnnouncer.defaultEdgeVoice
         self.driveMode = defaults.object(forKey: "ms.driveMode") == nil ? true : defaults.bool(forKey: "ms.driveMode")
         self.letModelSeeOwnWindow = defaults.bool(forKey: "ms.seeOwnWindow")
         self.llmBaseURL = defaults.string(forKey: "ms.saved.llmBaseURL") ?? ""
@@ -136,12 +158,21 @@ final class MiniSkydiveViewModel: ObservableObject {
         self.session.delegate = self
 
         session.setASRMode(asrMode)
+        syncTTS()
         overlay.model.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
 
         wireHotkeys()
         refreshPermissions()
+    }
+
+    private func syncTTS() {
+        session.setTTS(enabled: ttsEnabled, provider: ttsProvider, edgeVoice: ttsEdgeVoice)
+    }
+
+    func previewTTS() {
+        session.previewTTS("你好，我是 MiniSkydive，语音播报已开启。")
     }
 
     func startApp() {

@@ -202,6 +202,44 @@ struct SettingsWindowView: View {
                         MSHintBanner(text: "使用在线识别时，语音会发送到该服务进行转写。")
                     }
                 }
+
+                Section {
+                    Toggle("语音播报", isOn: $vm.ttsEnabled)
+                    if vm.ttsEnabled {
+                        Picker("播报引擎", selection: $vm.ttsProvider) {
+                            Text("Edge-TTS（默认）").tag("edge")
+                            Text("系统语音").tag("system")
+                        }
+                        if vm.ttsProvider == "edge" {
+                            Picker("中文音色", selection: $vm.ttsEdgeVoice) {
+                                ForEach(SpeechAnnouncer.edgeVoices) { v in
+                                    Text(v.name).tag(v.id)
+                                }
+                            }
+                        }
+                        Button("试听") { vm.previewTTS() }
+                    }
+                } header: {
+                    Text("语音播报")
+                } footer: {
+                    if vm.ttsEnabled {
+                        if vm.ttsProvider == "edge" {
+                            MSHintBanner(
+                                text: "默认使用 Edge-TTS 在线合成语音；网络或服务不可用时自动回退到系统语音。",
+                                icon: "speaker.wave.2.fill",
+                                tint: MSDesign.sky
+                            )
+                        } else {
+                            MSHintBanner(
+                                text: "使用 macOS 自带语音（say）本机朗读，无需联网。",
+                                icon: "speaker.wave.2.fill",
+                                tint: MSDesign.emerald
+                            )
+                        }
+                    } else {
+                        MSHintBanner(text: "关闭后只显示文字回复，不朗读。")
+                    }
+                }
             }
 
             actionFooter {

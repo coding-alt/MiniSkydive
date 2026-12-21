@@ -29,6 +29,7 @@ public final class SkydiveSessionClient: NSObject, @unchecked Sendable {
     public let micCapture = MicCaptureEngine()
     public let executor = QuartzActionExecutor()
     public let speechRecognizer = AppleSpeechRecognizer()
+    public let speechAnnouncer = SpeechAnnouncer()
 
     private let stateLock = NSLock()
     private var _asrMode: String = "apple"
@@ -122,6 +123,14 @@ public final class SkydiveSessionClient: NSObject, @unchecked Sendable {
         }
     }
 
+    public func setTTS(enabled: Bool, provider: String, edgeVoice: String) {
+        speechAnnouncer.configure(enabled: enabled, provider: provider, edgeVoice: edgeVoice)
+    }
+
+    public func previewTTS(_ text: String) {
+        speechAnnouncer.speak(text)
+    }
+
     public func setDriveMode(_ enabled: Bool) {
         driveMode = enabled
         stateLock.lock()
@@ -190,6 +199,7 @@ public final class SkydiveSessionClient: NSObject, @unchecked Sendable {
     }
 
     public func disconnect() {
+        speechAnnouncer.stop()
         isStopped = true
         cancelAppleSpeechIdleFinalize()
         speechRecognizer.stop()
@@ -250,6 +260,7 @@ public final class SkydiveSessionClient: NSObject, @unchecked Sendable {
     }
 
     public func sendStop(scope: String = "user") {
+        speechAnnouncer.stop()
         stateLock.lock()
         let liveSession = session
         stateLock.unlock()
@@ -469,6 +480,7 @@ public final class SkydiveSessionClient: NSObject, @unchecked Sendable {
         case "say":
             let text = (d["text"] as? String) ?? ""
             if !text.isEmpty {
+                speechAnnouncer.speak(text)
                 notifyMain { $0.sessionDidReceiveReply(text) }
             }
 

@@ -918,6 +918,73 @@ struct FloatingCompanionView: View {
                 )
             }
 
+            Divider().overlay(MSDesign.outlineVariant.opacity(0.6))
+
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("语音播报")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(MSDesign.onSurface)
+                    Text("朗读助手的文字回复")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(MSDesign.onSurfaceVariant)
+                }
+                Spacer()
+                if vm.ttsEnabled {
+                    Button("试听") { vm.previewTTS() }
+                        .buttonStyle(MSTextButtonStyle(color: MSDesign.primary))
+                }
+                Toggle("", isOn: $vm.ttsEnabled)
+                    .labelsHidden()
+                    .toggleStyle(IndigoSwitchStyle())
+            }
+
+            if vm.ttsEnabled {
+                HStack {
+                    Text("播报引擎")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(MSDesign.onSurfaceVariant)
+                    Spacer()
+                    Picker("", selection: $vm.ttsProvider) {
+                        Text("Edge-TTS").tag("edge")
+                        Text("系统语音").tag("system")
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .frame(width: 196)
+                }
+                if vm.ttsProvider == "edge" {
+                    HStack {
+                        Text("中文音色")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(MSDesign.onSurfaceVariant)
+                        Spacer()
+                        Picker("", selection: $vm.ttsEdgeVoice) {
+                            ForEach(SpeechAnnouncer.edgeVoices) { v in
+                                Text(v.name).tag(v.id)
+                            }
+                        }
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(width: 196)
+                    }
+                    MSHintBanner(
+                        text: "默认使用 Edge-TTS 在线合成；网络或服务失败时自动回退到系统语音。",
+                        icon: "speaker.wave.2.fill",
+                        tint: MSDesign.sky,
+                        compact: true
+                    )
+                } else {
+                    MSHintBanner(
+                        text: "使用 macOS 自带语音（say）本机朗读，无需联网。",
+                        icon: "speaker.wave.2.fill",
+                        tint: MSDesign.emerald,
+                        compact: true
+                    )
+                }
+            }
+
             HStack {
                 Button("更多设置…") { drawer = .none; openSettings() }
                     .buttonStyle(MSTextButtonStyle(color: MSDesign.primary))
