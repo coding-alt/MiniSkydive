@@ -82,43 +82,6 @@ public final class AgentSession: @unchecked Sendable {
     private var typedInChatThisTask: Bool = false
     private var currentGoalText: String = ""
 
-    public static let voiceWakeWords = ["小闪", "miniskydive", "mini skydive", "迷你跳伞"]
-
-    private var voiceWakeRequired: Bool {
-        UserDefaults.standard.object(forKey: "ms.voiceWakeRequired") as? Bool ?? true
-    }
-
-    /// Strip a leading wake word from a voice transcript. Returns the command remainder,
-    /// or nil when the utterance does not address the assistant.
-    public static func extractWakeCommand(_ transcript: String) -> String? {
-        let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        let lower = trimmed.lowercased()
-        for w in voiceWakeWords {
-            guard let r = lower.range(of: w) else { continue }
-            // Wake word should be at (or very near) the start of the utterance.
-            let prefix = String(lower[..<r.lowerBound]).trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
-            if prefix.count > 4 { continue }
-            let idx = trimmed.index(trimmed.startIndex, offsetBy: lower.distance(from: lower.startIndex, to: r.upperBound))
-            var rest = String(trimmed[idx...])
-            rest = rest.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
-            return rest
-        }
-        return nil
-    }
-
-    /// Gate a final voice transcript: returns the executable command, or nil if it is ambient
-    /// speech without a wake word while wake-word gating is enabled.
-    private func gatedVoiceCommand(_ transcript: String, label: String) -> String? {
-        guard voiceWakeRequired else { return transcript }
-        if let cmd = Self.extractWakeCommand(transcript) {
-            return cmd.isEmpty ? nil : cmd
-        }
-        print("[WAKE] ignored \(label) without wake word: \(transcript)")
-        emit("status.note", ["text": "未检测到唤醒词「小闪」，已忽略环境语音"])
-        return nil
-    }
-
     func markTypedInChat() {
         lock.lock()
         typedInChatThisTask = true
@@ -957,10 +920,9 @@ public final class AgentSession: @unchecked Sendable {
         }
         print("[ASR] apple -> \(transcript)")
         emit("live.transcript", ["role": "user", "text": transcript, "final": true])
-        guard let gated = gatedVoiceCommand(transcript, label: "apple") else { return }
         enqueueOperation { [weak self] in
             guard let self else { return }
-            await self.startTask(gated, source: "voice")
+            await self.startTask(transcript, source: "voice")
         }
     }
 
@@ -1080,12 +1042,9 @@ public final class AgentSession: @unchecked Sendable {
                 print("[ASR] \(String(format: "%.0f", ev.elapsedMs))ms -> \(transcript)")
                 if !transcript.isEmpty && !AgentSessionTextRules.isVoiceFiller(transcript) {
                     self.emit("live.transcript", ["role": "user", "text": transcript, "final": true])
-                    let gated = self.gatedVoiceCommand(transcript, label: "online")
-                    if let gated {
-                        await self.runSerialized { [weak self] in
-                            guard let self else { return }
-                            await self.startTask(gated, source: "voice")
-                        }
+                    await self.runSerialized { [weak self] in
+                        guard let self else { return }
+                        await self.startTask(transcript, source: "voice")
                     }
                 } else {
                     if !transcript.isEmpty { print("[ASR] Ignored filler noise: \(transcript)") }
@@ -1143,7 +1102,6 @@ public final class AgentSession: @unchecked Sendable {
     private func maybeEarlyAction(_ partial: String) {
         let ag = behaviorSnapshot
         guard ag.earlyActionOnPartial else { return }
-        if voiceWakeRequired, Self.extractWakeCommand(partial) == nil { return }
         let cleanedLen = AgentSessionTextRules.cleanedLength(partial)
         let hasInstant = ActionParser.matchInstantPartialPrep(partial) != nil
 

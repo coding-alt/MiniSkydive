@@ -26,7 +26,8 @@ final class MiniSkydiveViewModel: ObservableObject {
     @Published var phase: AgentPhase = .idle
     @Published var phaseLabel: String = "聆听中"
     @Published var phaseDetail: String? = nil
-    @Published var liveEnabled: Bool = true
+    /// Voice listening starts paused; the user turns it on explicitly.
+    @Published var liveEnabled: Bool = false
     @Published var isSpeaking: Bool = false
     @Published var micLevel: Float = 0
     @Published var draftText: String = ""
@@ -47,12 +48,6 @@ final class MiniSkydiveViewModel: ObservableObject {
         didSet {
             defaults.set(driveMode, forKey: "ms.driveMode")
             session.setDriveMode(driveMode)
-        }
-    }
-    /// When on, voice commands must start with a wake word so ambient conversation is ignored.
-    @Published var voiceWakeRequired: Bool {
-        didSet {
-            defaults.set(voiceWakeRequired, forKey: "ms.voiceWakeRequired")
         }
     }
     @Published var letModelSeeOwnWindow: Bool {
@@ -125,7 +120,6 @@ final class MiniSkydiveViewModel: ObservableObject {
 
     init() {
         self.driveMode = defaults.object(forKey: "ms.driveMode") == nil ? true : defaults.bool(forKey: "ms.driveMode")
-        self.voiceWakeRequired = defaults.object(forKey: "ms.voiceWakeRequired") == nil ? true : defaults.bool(forKey: "ms.voiceWakeRequired")
         self.letModelSeeOwnWindow = defaults.bool(forKey: "ms.seeOwnWindow")
         self.llmBaseURL = defaults.string(forKey: "ms.saved.llmBaseURL") ?? ""
         self.llmModel = defaults.string(forKey: "ms.saved.llmModel") ?? ""

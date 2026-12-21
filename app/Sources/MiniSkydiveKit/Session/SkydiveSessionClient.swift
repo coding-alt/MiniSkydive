@@ -36,7 +36,7 @@ public final class SkydiveSessionClient: NSObject, @unchecked Sendable {
     private var session: AgentSession?
 
     private var driveMode: Bool = true
-    private var wantLive: Bool = true
+    private var wantLive: Bool = false
     private var includeOwnWindows: Bool = false
     private var isStopped: Bool = true
     private var lastLevelReportTime: CFAbsoluteTime = 0

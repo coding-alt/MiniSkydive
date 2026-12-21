@@ -859,19 +859,6 @@ struct FloatingCompanionView: View {
 
             Divider().overlay(MSDesign.outlineVariant.opacity(0.6))
 
-            Toggle(isOn: $vm.voiceWakeRequired) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("语音命令需唤醒词")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(MSDesign.onSurface)
-                    Text("开启后，环境对话不会被当作指令执行；请以「小闪」开头说话")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(MSDesign.onSurfaceVariant)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .toggleStyle(IndigoSwitchStyle())
-
             HStack {
                 Text("语音识别")
                     .font(.system(size: 11, weight: .semibold))
