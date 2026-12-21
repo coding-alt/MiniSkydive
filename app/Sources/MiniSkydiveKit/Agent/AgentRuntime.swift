@@ -1382,6 +1382,19 @@ public final class SkyDiveRuntime: @unchecked Sendable {
         resumeGate.set(!paused)
     }
 
+    private var safetyAbortMessage: String? = nil
+
+    /// Abort the active task immediately for a safety guard (e.g. blocked message send).
+    public func abortForSafety(_ message: String) {
+        withLock { safetyAbortMessage = message }
+        setCancel(true)
+        resumeGate.set(true)
+    }
+
+    public var safetyAbortMessageValue: String? {
+        withLock { safetyAbortMessage }
+    }
+
     public func stopCurrent(reason: String = "user_stop") async {
         setCancel(true)
         resumeGate.set(true)
@@ -1415,6 +1428,7 @@ public final class SkyDiveRuntime: @unchecked Sendable {
         }
         setCancel(false)
         resumeGate.set(true)
+        withLock { safetyAbortMessage = nil }
         let gen: Int = withLock {
             pendingPartialText = nil
             earlyInstantHistory.removeAll()
@@ -2975,7 +2989,8 @@ public final class SkyDiveRuntime: @unchecked Sendable {
 
             // Guarantee one user-visible outcome for every task: if the model never delivered
             // a reply, deliver the completion summary or explain why the task ended early.
-            let userCancelled = isCancelled || Task.isCancelled
+            let safetyMessage = withLock { safetyAbortMessage }
+            let userCancelled = (isCancelled || Task.isCancelled) && safetyMessage == nil
             if !earlyPartial && !proactiveWatch {
                 if finalStatus == "completed" {
                     if !deliveredReplyInTask {
@@ -2984,10 +2999,11 @@ public final class SkyDiveRuntime: @unchecked Sendable {
                     }
                 } else if !userCancelled && finalStatus != "noop" && !deliveredReplyInTask {
                     let plan = withLock { lastReflectionValue?.nextActionPlan }
+                    let safetyMsg = withLock { safetyAbortMessage }
                     emit("assistant.reply", [
                         "step": step,
                         "source": "status",
-                        "text": SkyDiveRuntime.describeIncompleteStatus(finalStatus, lastPlan: plan),
+                        "text": safetyMsg ?? SkyDiveRuntime.describeIncompleteStatus(finalStatus, lastPlan: plan),
                     ])
                     deliveredReplyInTask = true
                 }
@@ -3021,7 +3037,8 @@ public final class SkyDiveRuntime: @unchecked Sendable {
                 "last_reflection": lastReflectionOut,
                 "context": memory.stats(),
             ]
-            if actedAny && !isCancelled && !Task.isCancelled {
+            let safetyAborted = withLock { safetyAbortMessage } != nil
+            if actedAny && (!isCancelled || safetyAborted) && (!Task.isCancelled || safetyAborted) {
                 emit("task.completed", ["status": finalStatus, "goal": goal, "total_steps": step])
             }
             finishGoalState(actedAny: actedAny, earlyPartial: earlyPartial, generation: generation)

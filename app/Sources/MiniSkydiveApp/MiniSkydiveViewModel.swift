@@ -49,6 +49,12 @@ final class MiniSkydiveViewModel: ObservableObject {
             session.setDriveMode(driveMode)
         }
     }
+    /// When on, voice commands must start with a wake word so ambient conversation is ignored.
+    @Published var voiceWakeRequired: Bool {
+        didSet {
+            defaults.set(voiceWakeRequired, forKey: "ms.voiceWakeRequired")
+        }
+    }
     @Published var letModelSeeOwnWindow: Bool {
         didSet {
             defaults.set(letModelSeeOwnWindow, forKey: "ms.seeOwnWindow")
@@ -119,6 +125,7 @@ final class MiniSkydiveViewModel: ObservableObject {
 
     init() {
         self.driveMode = defaults.object(forKey: "ms.driveMode") == nil ? true : defaults.bool(forKey: "ms.driveMode")
+        self.voiceWakeRequired = defaults.object(forKey: "ms.voiceWakeRequired") == nil ? true : defaults.bool(forKey: "ms.voiceWakeRequired")
         self.letModelSeeOwnWindow = defaults.bool(forKey: "ms.seeOwnWindow")
         self.llmBaseURL = defaults.string(forKey: "ms.saved.llmBaseURL") ?? ""
         self.llmModel = defaults.string(forKey: "ms.saved.llmModel") ?? ""

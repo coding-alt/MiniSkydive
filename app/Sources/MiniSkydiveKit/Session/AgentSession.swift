@@ -79,6 +79,78 @@ public final class AgentSession: @unchecked Sendable {
     // Live/ASR state
     private var liveOn: Bool = true
     private var speechActive: Bool = false
+    private var typedInChatThisTask: Bool = false
+    private var currentGoalText: String = ""
+
+    public static let voiceWakeWords = ["小闪", "miniskydive", "mini skydive", "迷你跳伞"]
+
+    private var voiceWakeRequired: Bool {
+        UserDefaults.standard.object(forKey: "ms.voiceWakeRequired") as? Bool ?? true
+    }
+
+    /// Strip a leading wake word from a voice transcript. Returns the command remainder,
+    /// or nil when the utterance does not address the assistant.
+    public static func extractWakeCommand(_ transcript: String) -> String? {
+        let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lower = trimmed.lowercased()
+        for w in voiceWakeWords {
+            guard let r = lower.range(of: w) else { continue }
+            // Wake word should be at (or very near) the start of the utterance.
+            let prefix = String(lower[..<r.lowerBound]).trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+            if prefix.count > 4 { continue }
+            let idx = trimmed.index(trimmed.startIndex, offsetBy: lower.distance(from: lower.startIndex, to: r.upperBound))
+            var rest = String(trimmed[idx...])
+            rest = rest.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+            return rest
+        }
+        return nil
+    }
+
+    /// Gate a final voice transcript: returns the executable command, or nil if it is ambient
+    /// speech without a wake word while wake-word gating is enabled.
+    private func gatedVoiceCommand(_ transcript: String, label: String) -> String? {
+        guard voiceWakeRequired else { return transcript }
+        if let cmd = Self.extractWakeCommand(transcript) {
+            return cmd.isEmpty ? nil : cmd
+        }
+        print("[WAKE] ignored \(label) without wake word: \(transcript)")
+        emit("status.note", ["text": "未检测到唤醒词「小闪」，已忽略环境语音"])
+        return nil
+    }
+
+    func markTypedInChat() {
+        lock.lock()
+        typedInChatThisTask = true
+        lock.unlock()
+    }
+
+    /// Returns a user-facing reason when pressing return in a chat window could send a message
+    /// that the user did not explicitly ask to send.
+    func chatSendSafetyMessage() -> String? {
+        lock.lock()
+        let typed = typedInChatThisTask
+        let goal = currentGoalText
+        lock.unlock()
+        guard typed else { return nil }
+        let lower = goal.lowercased()
+        let explicitSendWords = [
+            "发送", "发给", "发消息", "发个消息", "发一条", "发条", "发过去", "回消息", "回复", "回他", "回她",
+            "告诉", "通知", "传给", "转达", "转账", "发邮件",
+            "send", "reply", "message him", "message her", "text him", "text her",
+        ]
+        if explicitSendWords.contains(where: { lower.contains($0) }) { return nil }
+        return "为防止误发，已阻止发送消息。如果确实要发送，请明确说“发送”，例如“给小闪发消息说：…”。"
+    }
+
+    func noteSafetyBlock(_ message: String) {
+        appendTaskNote(message)
+        recordFailureReason(message)
+    }
+
+    func abortForSafety(_ message: String) {
+        runtime.abortForSafety(message)
+    }
     private var utteranceGen: Int = 0
     private var partialASRTask: Task<Void, Never>?
     private var asrTasks: [UUID: Task<Void, Never>] = [:]
@@ -499,6 +571,8 @@ public final class AgentSession: @unchecked Sendable {
         switch ev.type {
         case "task.started":
             stepFastSaid = false
+            typedInChatThisTask = false
+            currentGoalText = (d["goal"] as? String) ?? currentGoalText
             if (d["source"] as? String) == "screen_watch" {
                 taskSerial += 1
                 let tid = String(taskSerial)
@@ -702,6 +776,8 @@ public final class AgentSession: @unchecked Sendable {
         taskSerial += 1
         let tid = String(taskSerial)
         activeTaskId = tid
+        typedInChatThisTask = false
+        currentGoalText = goal
         let rec = TaskRecord(id: tid, title: goal, state: "active", notes: [])
         tasks[tid] = rec
         lock.unlock()
@@ -881,9 +957,10 @@ public final class AgentSession: @unchecked Sendable {
         }
         print("[ASR] apple -> \(transcript)")
         emit("live.transcript", ["role": "user", "text": transcript, "final": true])
+        guard let gated = gatedVoiceCommand(transcript, label: "apple") else { return }
         enqueueOperation { [weak self] in
             guard let self else { return }
-            await self.startTask(transcript, source: "voice")
+            await self.startTask(gated, source: "voice")
         }
     }
 
@@ -1003,9 +1080,12 @@ public final class AgentSession: @unchecked Sendable {
                 print("[ASR] \(String(format: "%.0f", ev.elapsedMs))ms -> \(transcript)")
                 if !transcript.isEmpty && !AgentSessionTextRules.isVoiceFiller(transcript) {
                     self.emit("live.transcript", ["role": "user", "text": transcript, "final": true])
-                    await self.runSerialized { [weak self] in
-                        guard let self else { return }
-                        await self.startTask(transcript, source: "voice")
+                    let gated = self.gatedVoiceCommand(transcript, label: "online")
+                    if let gated {
+                        await self.runSerialized { [weak self] in
+                            guard let self else { return }
+                            await self.startTask(gated, source: "voice")
+                        }
                     }
                 } else {
                     if !transcript.isEmpty { print("[ASR] Ignored filler noise: \(transcript)") }
@@ -1063,6 +1143,7 @@ public final class AgentSession: @unchecked Sendable {
     private func maybeEarlyAction(_ partial: String) {
         let ag = behaviorSnapshot
         guard ag.earlyActionOnPartial else { return }
+        if voiceWakeRequired, Self.extractWakeCommand(partial) == nil { return }
         let cleanedLen = AgentSessionTextRules.cleanedLength(partial)
         let hasInstant = ActionParser.matchInstantPartialPrep(partial) != nil
 
@@ -1489,6 +1570,25 @@ public final class AgentSession: @unchecked Sendable {
 // MARK: - SessionActionExecutor (port of `_SkydiveWireExecutor`)
 
 final class SessionActionExecutor: AgentActionExecuting, @unchecked Sendable {
+    private static let chatBundleIDs: Set<String> = [
+        "com.tencent.xinwechat", "com.tencent.qq", "com.tencent.wecom", "com.tencent.we work",
+        "com.bytedance.feishu", "com.larksuite.lark", "com.larksuite.feishu", "com.electron.lark",
+        "ru.keepcoder.telegram", "net.whatsapp.whatsapp", "com.tinyspeck.slackmacgap",
+        "com.hnc.discord", "com.apple.mobilesms", "com.alibaba.dingtalkmac", "com.tencent.qqlite",
+    ]
+    private static let chatAppNames = [
+        "微信", "wechat", "weixin", "qq", "企业微信", "wecom", "飞书", "lark", "feishu",
+        "telegram", "whatsapp", "slack", "discord", "信息", "messages", "钉钉", "dingtalk",
+    ]
+    static func isChatAppFrontmost() -> Bool {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return false }
+        let bid = (app.bundleIdentifier ?? "").lowercased()
+        if chatBundleIDs.contains(bid) { return true }
+        // Partial bundle-id match for electron chat clients.
+        if bid.contains("wechat") || bid.contains("feishu") || bid.contains("lark") || bid.contains("telegram") { return true }
+        let name = (app.localizedName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return chatAppNames.contains(where: { name == $0 })
+    }
     private weak var session: AgentSession?
     private let local = QuartzActionExecutor()
 
@@ -1593,6 +1693,26 @@ final class SessionActionExecutor: AgentActionExecuting, @unchecked Sendable {
             return await local.execute(cmd, frame: useFrame, coordSpace: sessionCoordSpace, dryRun: false)
         }
 
+        // Safety guard: never let a chat window send a message unless the task explicitly asked to send.
+        if !dryRun, verb == "type", SessionActionExecutor.isChatAppFrontmost() {
+            session.markTypedInChat()
+        }
+        if !dryRun, (verb == "press" || verb == "hotkey"), SessionActionExecutor.isChatAppFrontmost() {
+            let isSendKey: Bool
+            if verb == "press" {
+                let k = cmd.string("key").lowercased()
+                isSendKey = (k == "return" || k == "enter" || k == "keypadenter" || k == "keypad_enter")
+            } else {
+                let parts = cmd.string("text").lowercased()
+                isSendKey = parts.contains("return") || parts.contains("enter")
+            }
+            if isSendKey, let block = session.chatSendSafetyMessage() {
+                print("[SAFETY] \(block)")
+                session.noteSafetyBlock(block)
+                session.abortForSafety(block)
+                return ActionResult(command: cmd, ok: false, error: "blocked_for_safety", elapsedMs: elapsedMs(), simulated: false)
+            }
+        }
         // All remaining GUI/keyboard/wait/done actions execute natively via QuartzActionExecutor.
         let useFrame = session.latestAppFrame ?? frame
         if verb == "click" || verb == "double_click" || verb == "right_click" || verb == "drag" {
