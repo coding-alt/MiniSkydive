@@ -131,6 +131,10 @@ public final class SkydiveSessionClient: NSObject, @unchecked Sendable {
         speechAnnouncer.speak(text)
     }
 
+    public func stopTTS() {
+        speechAnnouncer.stop()
+    }
+
     public func setDriveMode(_ enabled: Bool) {
         driveMode = enabled
         stateLock.lock()

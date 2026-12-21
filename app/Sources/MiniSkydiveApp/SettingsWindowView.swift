@@ -217,7 +217,14 @@ struct SettingsWindowView: View {
                                 }
                             }
                         }
-                        Button("试听") { vm.previewTTS() }
+                        HStack(spacing: 8) {
+                            MSTTSButton(speaking: vm.ttsSpeaking) {
+                                if vm.ttsSpeaking { vm.stopTTS() } else { vm.previewTTS() }
+                            }
+                            Text(vm.ttsSpeaking ? "正在播放试听语音…" : "点击试听当前引擎与音色")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(MSDesign.onSurfaceVariant)
+                        }
                     }
                 } header: {
                     Text("语音播报")

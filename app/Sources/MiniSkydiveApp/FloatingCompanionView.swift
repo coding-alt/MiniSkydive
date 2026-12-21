@@ -931,8 +931,9 @@ struct FloatingCompanionView: View {
                 }
                 Spacer()
                 if vm.ttsEnabled {
-                    Button("试听") { vm.previewTTS() }
-                        .buttonStyle(MSTextButtonStyle(color: MSDesign.primary))
+                    MSTTSButton(speaking: vm.ttsSpeaking) {
+                        if vm.ttsSpeaking { vm.stopTTS() } else { vm.previewTTS() }
+                    }
                 }
                 Toggle("", isOn: $vm.ttsEnabled)
                     .labelsHidden()

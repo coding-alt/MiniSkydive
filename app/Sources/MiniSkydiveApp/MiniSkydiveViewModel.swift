@@ -62,6 +62,8 @@ final class MiniSkydiveViewModel: ObservableObject {
             syncTTS()
         }
     }
+    /// True while a preview or announcement is playing.
+    @Published var ttsSpeaking: Bool = false
     // Persisted configuration
     @Published var driveMode: Bool {
         didSet {
@@ -156,6 +158,9 @@ final class MiniSkydiveViewModel: ObservableObject {
 
         self.session = SkydiveSessionClient()
         self.session.delegate = self
+        self.session.speechAnnouncer.onSpeakingChanged = { [weak self] speaking in
+            DispatchQueue.main.async { self?.ttsSpeaking = speaking }
+        }
 
         session.setASRMode(asrMode)
         syncTTS()
@@ -173,6 +178,10 @@ final class MiniSkydiveViewModel: ObservableObject {
 
     func previewTTS() {
         session.previewTTS("你好，我是 MiniSkydive，语音播报已开启。")
+    }
+
+    func stopTTS() {
+        session.stopTTS()
     }
 
     func startApp() {

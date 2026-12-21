@@ -1,9 +1,8 @@
-import AVFoundation
 import CFNetwork
 import Foundation
 
 /// Native text-to-speech announcer for assistant replies.
-/// Default provider is Edge-TTS (synthesized over WebSocket into MP3, played with AVAudioPlayer).
+/// Default provider is Edge-TTS (synthesized over WebSocket into MP3, played with afplay).
 /// Any Edge failure automatically falls back to the macOS system `say` voice.
 public final class SpeechAnnouncer: NSObject, @unchecked Sendable {
     public struct EdgeVoice: Identifiable, Equatable, Sendable {
@@ -25,12 +24,16 @@ public final class SpeechAnnouncer: NSObject, @unchecked Sendable {
 
     public static let defaultEdgeVoice = "zh-CN-XiaoxiaoNeural"
 
+    /// Called on the main queue when playback starts or finishes.
+    public var onSpeakingChanged: ((Bool) -> Void)?
+
     private let lock = NSLock()
     private var _enabled = true
     private var _provider = "edge"
     private var _edgeVoice = SpeechAnnouncer.defaultEdgeVoice
     private var generation = 0
-    private var player: AVAudioPlayer?
+    private var playerProcess: Process?
+    private var playbackTempFile: URL?
     private var systemProcess: Process?
     private var activeTask: Task<Void, Never>?
     private let wsSession: URLSession
@@ -73,18 +76,29 @@ public final class SpeechAnnouncer: NSObject, @unchecked Sendable {
     }
 
     public func stop() {
+        stopInternal(notify: true)
+    }
+
+    private func stopInternal(notify: Bool) {
         lock.lock()
         generation += 1
         let t = activeTask
         activeTask = nil
-        let p = player
-        player = nil
+        let p = playerProcess
+        playerProcess = nil
+        let tmp = playbackTempFile
+        playbackTempFile = nil
         let proc = systemProcess
         systemProcess = nil
+        let wasActive = t != nil || p != nil || proc != nil
         lock.unlock()
         t?.cancel()
-        p?.stop()
+        if let p, p.isRunning { p.terminate() }
+        if let tmp { try? FileManager.default.removeItem(at: tmp) }
         if let proc, proc.isRunning { proc.terminate() }
+        if notify && wasActive {
+            DispatchQueue.main.async { [weak self] in self?.onSpeakingChanged?(false) }
+        }
     }
 
     public func speak(_ raw: String) {
@@ -97,11 +111,12 @@ public final class SpeechAnnouncer: NSObject, @unchecked Sendable {
         lock.unlock()
         guard enabled else { return }
 
-        stop()
+        stopInternal(notify: false)
         lock.lock()
         generation += 1
         let gen = generation
         lock.unlock()
+        notifySpeaking(true, gen: gen)
 
         if provider == "system" {
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -116,10 +131,7 @@ public final class SpeechAnnouncer: NSObject, @unchecked Sendable {
                 let data = try await self.synthesizeEdge(text: text, voice: voice)
                 try Task.checkCancellation()
                 guard self.isCurrent(gen) else { return }
-                await MainActor.run {
-                    guard self.isCurrent(gen) else { return }
-                    self.playMP3(data, gen: gen, fallbackText: text)
-                }
+                self.playMP3(data, gen: gen, fallbackText: text)
             } catch {
                 if Task.isCancelled { return }
                 guard self.isCurrent(gen) else { return }
@@ -130,7 +142,7 @@ public final class SpeechAnnouncer: NSObject, @unchecked Sendable {
             }
         }
         lock.lock()
-        activeTask = task
+        if gen == generation { activeTask = task } else { task.cancel() }
         lock.unlock()
     }
 
@@ -139,21 +151,64 @@ public final class SpeechAnnouncer: NSObject, @unchecked Sendable {
         return gen == generation
     }
 
-    @MainActor
     private func playMP3(_ data: Data, gen: Int, fallbackText text: String) {
         guard isCurrent(gen) else { return }
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("miniskydive_tts_\(UUID().uuidString).mp3")
         do {
-            let p = try AVAudioPlayer(data: data)
-            p.prepareToPlay()
-            p.play()
-            lock.lock()
-            player = p
-            lock.unlock()
+            try data.write(to: tmp, options: .atomic)
         } catch {
-            print("[TTS] Edge-TTS playback failed, falling back to system voice")
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                self?.runSystemSay(text, gen: gen)
+            fallbackToSystem(text, gen: gen)
+            return
+        }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/afplay")
+        proc.arguments = [tmp.path]
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        proc.terminationHandler = { [weak self] p in
+            try? FileManager.default.removeItem(at: tmp)
+            guard let self else { return }
+            self.lock.lock()
+            if self.playerProcess === p { self.playerProcess = nil }
+            if self.playbackTempFile == tmp { self.playbackTempFile = nil }
+            let status = p.terminationStatus
+            let current = (gen == self.generation)
+            self.lock.unlock()
+            guard current else { return }
+            if status != 0 {
+                // afplay could not play the file: fall back to the system voice.
+                self.fallbackToSystem(text, gen: gen)
+            } else {
+                self.notifySpeaking(false, gen: gen)
             }
+        }
+        lock.lock()
+        guard gen == generation else {
+            lock.unlock()
+            try? FileManager.default.removeItem(at: tmp)
+            return
+        }
+        playerProcess = proc
+        playbackTempFile = tmp
+        lock.unlock()
+        do {
+            try proc.run()
+        } catch {
+            try? FileManager.default.removeItem(at: tmp)
+            fallbackToSystem(text, gen: gen)
+        }
+    }
+
+    private func fallbackToSystem(_ text: String, gen: Int) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            self?.runSystemSay(text, gen: gen)
+        }
+    }
+
+    private func notifySpeaking(_ speaking: Bool, gen: Int?) {
+        if let gen, !isCurrent(gen) { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.onSpeakingChanged?(speaking)
         }
     }
 
@@ -167,6 +222,16 @@ public final class SpeechAnnouncer: NSObject, @unchecked Sendable {
         }
         args.append(text)
         proc.arguments = args
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        proc.terminationHandler = { [weak self] p in
+            guard let self else { return }
+            self.lock.lock()
+            if self.systemProcess === p { self.systemProcess = nil }
+            let current = (gen == self.generation)
+            self.lock.unlock()
+            if current { self.notifySpeaking(false, gen: gen) }
+        }
         lock.lock()
         guard gen == generation else { lock.unlock(); return }
         systemProcess = proc
@@ -175,11 +240,11 @@ public final class SpeechAnnouncer: NSObject, @unchecked Sendable {
             try proc.run()
         } catch {
             print("[TTS] system say failed: \(error.localizedDescription)")
+            notifySpeaking(false, gen: gen)
         }
     }
 
-    /// First installed Mandarin voice, preferring Tingting (婷婷).
-    public static func preferredSystemVoice() -> String? {
+    private static let systemVoiceCache: String? = {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/say")
         proc.arguments = ["-v", "?"]
@@ -206,6 +271,11 @@ public final class SpeechAnnouncer: NSObject, @unchecked Sendable {
         } catch {
             return nil
         }
+    }()
+
+    /// First installed Mandarin voice, preferring Tingting (婷婷).
+    public static func preferredSystemVoice() -> String? {
+        systemVoiceCache
     }
 
     /// Turn assistant markdown into clean speakable plain text.
