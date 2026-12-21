@@ -307,11 +307,8 @@ struct FloatingCompanionView: View {
             if lower.contains("动作") || lower.contains("action") || busy {
                 return ("正在操作", MSDesign.sky, true)
             }
-            if vm.phase == .listening {
-                return ("聆听中", MSDesign.emerald, false)
-            }
             return vm.liveEnabled
-                ? ("在线", MSDesign.emerald, false)
+                ? ("聆听中", MSDesign.emerald, false)
                 : ("已暂停", MSDesign.amber, false)
         }
     }
@@ -326,7 +323,9 @@ struct FloatingCompanionView: View {
             // Left: Live Voice & Vision toggle pill with animated waveform
             Button {
                 if vm.liveEnabled {
-                    vm.stopCurrentTask()
+                    if vm.activeTask != nil || vm.phase == .working {
+                        vm.stopCurrentTask()
+                    }
                     vm.setLive(false)
                 } else {
                     vm.setLive(true)
