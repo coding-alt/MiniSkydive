@@ -85,10 +85,14 @@ final class MiniSkydiveViewModel: ObservableObject {
     @Published var hasSavedLLMToken: Bool = false
 
     @Published var asrMode: String = "apple" // "apple" | "http" | "ws"
+    @Published var asrVendor: String = ASRVendorCatalog.customID
     @Published var asrEndpoint: String = ""
     @Published var asrModel: String = ""
     @Published var asrTokenInput: String = ""
     @Published var hasSavedASRToken: Bool = false
+    @Published var asrAvailableModels: [String] = []
+    @Published var asrModelLoading: Bool = false
+    @Published var asrModelStatus: String? = nil
 
     @Published var configBanner: String? = nil
     @Published var isSavingConfig: Bool = false
@@ -148,8 +152,17 @@ final class MiniSkydiveViewModel: ObservableObject {
         self.llmBaseURL = defaults.string(forKey: "ms.saved.llmBaseURL") ?? ""
         self.llmModel = defaults.string(forKey: "ms.saved.llmModel") ?? ""
         self.asrMode = SkydiveSessionClient.normalizedASRMode(defaults.string(forKey: "ms.saved.asrMode") ?? "apple")
-        self.asrEndpoint = defaults.string(forKey: "ms.saved.asrEndpoint") ?? ""
-        self.asrModel = defaults.string(forKey: "ms.saved.asrModel") ?? ""
+        let bootEndpoint = defaults.string(forKey: "ms.saved.asrEndpoint") ?? ""
+        let bootModel = defaults.string(forKey: "ms.saved.asrModel") ?? ""
+        let bootVendor = defaults.string(forKey: "ms.saved.asrVendor") ?? ""
+        if let p = ASRVendorCatalog.preset(id: bootVendor),
+           p.isCustom || (p.endpoint == bootEndpoint && p.model == bootModel) {
+            self.asrVendor = p.id
+        } else {
+            self.asrVendor = ASRVendorCatalog.inferID(endpoint: bootEndpoint, model: bootModel)
+        }
+        self.asrEndpoint = bootEndpoint
+        self.asrModel = bootModel
         // Resolve credentials through the single settings loader (env override or Keychain).
         let bootSettings = LocalAgentConfigStore.loadSettings(defaults: defaults)
         self.hasSavedLLMToken = !(bootSettings.llmToken ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -218,6 +231,13 @@ final class MiniSkydiveViewModel: ObservableObject {
         asrMode = SkydiveSessionClient.normalizedASRMode(s.asrMode)
         asrEndpoint = s.asrEndpoint
         asrModel = s.asrModel
+        let savedVendor = defaults.string(forKey: "ms.saved.asrVendor") ?? ""
+        if let p = ASRVendorCatalog.preset(id: savedVendor),
+           p.isCustom || (p.endpoint == asrEndpoint && p.model == asrModel) {
+            asrVendor = p.id
+        } else {
+            asrVendor = ASRVendorCatalog.inferID(endpoint: asrEndpoint, model: asrModel)
+        }
         hasSavedASRToken = !(s.asrToken ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         session.setASRMode(asrMode)
     }
@@ -227,6 +247,91 @@ final class MiniSkydiveViewModel: ObservableObject {
         let loaded = LocalAgentConfigStore.loadSettings(defaults: defaults)
         applyLoadedSettings(loaded)
         session.updateSettings(loaded)
+    }
+
+    var selectedASRVendorPreset: ASRVendorPreset? {
+        ASRVendorCatalog.preset(id: asrVendor)
+    }
+
+    var asrPresetIsCustom: Bool {
+        selectedASRVendorPreset?.isCustom ?? true
+    }
+
+    var asrModelLoadTrigger: String {
+        "\(asrMode)|\(asrEndpoint)|\(asrTokenInput)|\(hasSavedASRToken)"
+    }
+
+    private var asrModelLoadTask: Task<Void, Never>?
+
+    /// Automatically loads the provider's model list once an endpoint and API
+    /// key are available, debouncing edits while the user types.
+    func scheduleASRModelLoad(debounceMs: UInt64 = 650) {
+        asrModelLoadTask?.cancel()
+        let endpoint = asrEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard asrMode != "apple", !endpoint.isEmpty, URL(string: endpoint) != nil else {
+            asrAvailableModels = []
+            asrModelLoading = false
+            asrModelStatus = nil
+            return
+        }
+        let typedKey = asrTokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key: String?
+        if !typedKey.isEmpty {
+            key = typedKey
+        } else if hasSavedASRToken {
+            key = KeychainStore.load(account: asrKeyAccount)
+        } else {
+            key = nil
+        }
+        guard let apiKey = key?.trimmingCharacters(in: .whitespacesAndNewlines), !apiKey.isEmpty else {
+            asrAvailableModels = []
+            asrModelLoading = false
+            asrModelStatus = "填写 API 密钥后自动加载模型列表"
+            return
+        }
+        asrModelLoading = true
+        asrModelStatus = "正在加载模型列表…"
+        asrModelLoadTask = Task { @MainActor [weak self] in
+            if debounceMs > 0 {
+                try? await Task.sleep(nanoseconds: debounceMs * 1_000_000)
+            }
+            if Task.isCancelled { return }
+            do {
+                let models = try await ASRModelLoader.fetchModels(endpoint: endpoint, apiKey: apiKey)
+                if Task.isCancelled { return }
+                guard let self else { return }
+                if self.asrEndpoint.trimmingCharacters(in: .whitespacesAndNewlines) != endpoint { return }
+                self.asrAvailableModels = models
+                self.asrModelLoading = false
+                self.asrModelStatus = "已加载 \(models.count) 个模型"
+                if !models.contains(self.asrModel) {
+                    if let preset = self.selectedASRVendorPreset, !preset.isCustom {
+                        if models.contains(preset.model) { self.asrModel = preset.model }
+                    } else if let best = ASRModelLoader.preferredASRModel(from: models) {
+                        self.asrModel = best
+                    }
+                }
+            } catch {
+                if Task.isCancelled { return }
+                guard let self else { return }
+                self.asrModelLoading = false
+                self.asrModelStatus = "模型加载失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// Choosing a built-in vendor fills its endpoint and model; the user only
+    /// needs to supply their own API key. Custom keeps the fields editable.
+    func selectASRVendor(_ id: String) {
+        let preset = ASRVendorCatalog.preset(id: id) ?? ASRVendorCatalog.preset(id: ASRVendorCatalog.customID)!
+        asrVendor = preset.id
+        if !preset.isCustom {
+            asrEndpoint = preset.endpoint
+            asrModel = preset.model
+        }
+        asrAvailableModels = []
+        defaults.set(preset.id, forKey: "ms.saved.asrVendor")
+        scheduleASRModelLoad()
     }
 
     func applyConfig(clearLLMToken: Bool = false, clearASRToken: Bool = false) {
@@ -263,6 +368,15 @@ final class MiniSkydiveViewModel: ObservableObject {
 
         let targetASRMode = SkydiveSessionClient.normalizedASRMode(asrMode)
         asrMode = targetASRMode
+        let effectiveVendor: String
+        if let p = ASRVendorCatalog.preset(id: asrVendor), !p.isCustom,
+           p.endpoint == asrEndpoint, p.model == asrModel {
+            effectiveVendor = p.id
+        } else {
+            effectiveVendor = ASRVendorCatalog.customID
+        }
+        asrVendor = effectiveVendor
+        defaults.set(effectiveVendor, forKey: "ms.saved.asrVendor")
         let settings = AgentRuntimeSettings(
             llmBaseURL: llmBaseURL,
             llmModel: llmModel,
@@ -279,6 +393,7 @@ final class MiniSkydiveViewModel: ObservableObject {
         session.updateSettings(settings)
         session.setASRMode(targetASRMode)
         configBanner = "已保存"
+        scheduleASRModelLoad()
     }
 
     func toggleLive() {

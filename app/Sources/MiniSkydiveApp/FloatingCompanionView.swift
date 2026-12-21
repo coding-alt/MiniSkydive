@@ -883,16 +883,44 @@ struct FloatingCompanionView: View {
             } else {
                 Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
                     GridRow {
+                        Text("服务商").font(.system(size: 11, weight: .medium)).foregroundStyle(MSDesign.onSurfaceVariant)
+                        Picker("", selection: Binding(
+                            get: { vm.asrVendor },
+                            set: { vm.selectASRVendor($0) }
+                        )) {
+                            ForEach(ASRVendorCatalog.all) { p in
+                                Text(p.name).tag(p.id)
+                            }
+                        }
+                        .labelsHidden()
+                        .controlSize(.small)
+                    }
+                    GridRow {
                         Text("接口地址").font(.system(size: 11, weight: .medium)).foregroundStyle(MSDesign.onSurfaceVariant)
                         TextField("https://api.example.com/v1/audio/transcriptions", text: $vm.asrEndpoint)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 11.5, design: .monospaced))
+                            .disabled(!vm.asrPresetIsCustom)
                     }
                     GridRow {
                         Text("模型名称").font(.system(size: 11, weight: .medium)).foregroundStyle(MSDesign.onSurfaceVariant)
-                        TextField("模型名称", text: $vm.asrModel)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 11.5, design: .monospaced))
+                        if vm.asrAvailableModels.isEmpty {
+                            TextField("自动加载", text: $vm.asrModel)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .disabled(!vm.asrPresetIsCustom)
+                        } else {
+                            Picker("", selection: $vm.asrModel) {
+                                if !vm.asrModel.isEmpty && !vm.asrAvailableModels.contains(vm.asrModel) {
+                                    Text(vm.asrModel).tag(vm.asrModel)
+                                }
+                                ForEach(vm.asrAvailableModels, id: \.self) { m in
+                                    Text(m).tag(m)
+                                }
+                            }
+                            .labelsHidden()
+                            .controlSize(.small)
+                        }
                     }
                     GridRow {
                         Text("API 密钥").font(.system(size: 11, weight: .medium)).foregroundStyle(MSDesign.onSurfaceVariant)
@@ -912,8 +940,25 @@ struct FloatingCompanionView: View {
                         }
                     }
                 }
+                HStack(spacing: 6) {
+                    if vm.asrModelLoading {
+                        ProgressView().controlSize(.mini)
+                    }
+                    if let status = vm.asrModelStatus {
+                        Text(status)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(MSDesign.onSurfaceVariant)
+                            .lineLimit(2)
+                    }
+                    Spacer(minLength: 4)
+                    Button("重新加载模型") { vm.scheduleASRModelLoad(debounceMs: 0) }
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(MSDesign.primary)
+                        .buttonStyle(.plain)
+                        .disabled(vm.asrModelLoading)
+                }
                 MSHintBanner(
-                    text: "语音会发送到该服务进行转写。",
+                    text: vm.asrPresetIsCustom ? "填写接口地址和 API 密钥后会自动加载模型。语音会发送到该服务进行转写。" : "已自动填入地址和推荐模型，填写 API 密钥后自动加载可选模型。",
                     compact: true
                 )
             }
@@ -1000,6 +1045,9 @@ struct FloatingCompanionView: View {
         .padding(14)
         .frame(width: barWidth)
         .msSurfaceCard(radius: MSDesign.cornerExtraLarge, stroke: MSDesign.outlineVariant.opacity(0.8))
+        .task(id: vm.asrModelLoadTrigger) {
+            vm.scheduleASRModelLoad()
+        }
     }
 
     // MARK: - Activity & Recent Runs Drawer

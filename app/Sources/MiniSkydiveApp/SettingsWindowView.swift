@@ -173,10 +173,47 @@ struct SettingsWindowView: View {
                     .pickerStyle(.segmented)
 
                     if vm.asrMode != "apple" {
+                        Picker("服务商", selection: Binding(
+                            get: { vm.asrVendor },
+                            set: { vm.selectASRVendor($0) }
+                        )) {
+                            ForEach(ASRVendorCatalog.all) { p in
+                                Text(p.name).tag(p.id)
+                            }
+                        }
                         TextField("接口地址", text: $vm.asrEndpoint, prompt: Text("https://api.example.com/v1/audio/transcriptions"))
                             .font(.system(.body, design: .monospaced))
-                        TextField("模型名称", text: $vm.asrModel, prompt: Text("your-asr-model"))
+                            .disabled(!vm.asrPresetIsCustom)
+                        if vm.asrAvailableModels.isEmpty {
+                            TextField("模型名称", text: $vm.asrModel, prompt: Text("填写接口地址和 API 密钥后自动加载"))
+                                .font(.system(.body, design: .monospaced))
+                                .disabled(!vm.asrPresetIsCustom)
+                        } else {
+                            Picker("模型名称", selection: $vm.asrModel) {
+                                if !vm.asrModel.isEmpty && !vm.asrAvailableModels.contains(vm.asrModel) {
+                                    Text(vm.asrModel).tag(vm.asrModel)
+                                }
+                                ForEach(vm.asrAvailableModels, id: \.self) { m in
+                                    Text(m).tag(m)
+                                }
+                            }
                             .font(.system(.body, design: .monospaced))
+                        }
+                        HStack(spacing: 8) {
+                            if vm.asrModelLoading {
+                                ProgressView().controlSize(.mini)
+                            }
+                            if let status = vm.asrModelStatus {
+                                Text(status)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(MSDesign.onSurfaceVariant)
+                                    .lineLimit(2)
+                            }
+                            Spacer(minLength: 4)
+                            Button("重新加载模型") { vm.scheduleASRModelLoad(debounceMs: 0) }
+                                .buttonStyle(MSTextButtonStyle(color: MSDesign.primary))
+                                .disabled(vm.asrModelLoading)
+                        }
                         HStack {
                             SecureField(
                                 vm.hasSavedASRToken ? "已保存（粘贴新密钥可替换）" : "API 密钥",
@@ -198,9 +235,18 @@ struct SettingsWindowView: View {
                             icon: "waveform.circle.fill",
                             tint: MSDesign.emerald
                         )
+                    } else if !vm.asrPresetIsCustom {
+                        MSHintBanner(
+                            text: "已自动填好接口地址和模型，只需填写该服务商的 API 密钥。语音会发送到所选服务进行转写。",
+                            icon: "bolt.fill",
+                            tint: MSDesign.primary
+                        )
                     } else {
                         MSHintBanner(text: "使用在线识别时，语音会发送到该服务进行转写。")
                     }
+                }
+                .task(id: vm.asrModelLoadTrigger) {
+                    vm.scheduleASRModelLoad()
                 }
 
                 Section {

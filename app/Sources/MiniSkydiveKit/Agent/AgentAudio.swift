@@ -198,10 +198,14 @@ public enum AgentASR {
         guard let url = URL(string: cfg.endpoint) else {
             throw NSError(domain: "MiniSkydive", code: 31, userInfo: [NSLocalizedDescriptionKey: "语音识别接口地址无效，请检查设置。"])
         }
+        if url.path.hasSuffix("/chat/completions") {
+            return try await transcribeChatAudio(pcm: pcm, rate: rate, cfg: cfg, url: url, t0: t0)
+        }
         let boundary = "----MiniSkydiveBoundary\(UUID().uuidString)"
         var body = Data()
         func append(_ s: String) { body.append(s.data(using: .utf8)!) }
         append("--\(boundary)\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n\(cfg.model)\r\n")
+        append("--\(boundary)\r\nContent-Disposition: form-data; name=\"response_format\"\r\n\r\njson\r\n")
         if !cfg.language.isEmpty {
             append("--\(boundary)\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\n\(cfg.language)\r\n")
         }
@@ -226,8 +230,7 @@ public enum AgentASR {
         let (data, resp) = try await session.data(for: req)
         let elapsed = (Date().timeIntervalSince1970 - t0) * 1000.0
         if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
-            let text = String(data: data, encoding: .utf8) ?? ""
-            throw NSError(domain: "MiniSkydive", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "ASR HTTP \(http.statusCode): \(String(text.prefix(200)))"])
+            throw asrHTTPError(status: http.statusCode, data: data)
         }
         var text = ""
         if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -236,6 +239,83 @@ public enum AgentASR {
             text = (String(data: data, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return AgentASREvent(text: text, isFinal: true, elapsedMs: elapsed)
+    }
+
+    /// Audio-capable Chat Completions (e.g. Alibaba Bailian qwen3-asr-flash):
+    /// the WAV utterance is sent as a base64 data URI and the text comes back
+    /// in `choices[0].message.content`.
+    private static func transcribeChatAudio(pcm: Data, rate: Int, cfg: ASRConfig, url: URL, t0: Double) async throws -> AgentASREvent {
+        let wav = AgentAudioMath.pcmToWAV(pcm, rate: rate)
+        let dataURI = "data:audio/wav;base64," + wav.base64EncodedString()
+        var asrOptions: [String: Any] = ["enable_itn": true]
+        if !cfg.language.isEmpty { asrOptions["language"] = cfg.language }
+        let payload: [String: Any] = [
+            "model": cfg.model,
+            "messages": [
+                [
+                    "role": "user",
+                    "content": [
+                        [
+                            "type": "input_audio",
+                            "input_audio": ["data": dataURI],
+                        ],
+                    ],
+                ],
+            ],
+            "stream": false,
+            "asr_options": asrOptions,
+        ]
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = max(1.0, cfg.timeoutS)
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let key = cfg.apiKey() {
+            req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        }
+        req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        let sessionCfg = URLSessionConfiguration.ephemeral
+        sessionCfg.timeoutIntervalForRequest = max(1.0, cfg.timeoutS)
+        sessionCfg.timeoutIntervalForResource = max(1.0, cfg.timeoutS)
+        let session = URLSession(configuration: sessionCfg)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, resp) = try await session.data(for: req)
+        let elapsed = (Date().timeIntervalSince1970 - t0) * 1000.0
+        if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
+            throw asrHTTPError(status: http.statusCode, data: data)
+        }
+        var text = ""
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let choices = obj["choices"] as? [[String: Any]],
+               let message = choices.first?["message"] as? [String: Any] {
+                if let content = message["content"] as? String {
+                    text = content
+                } else if let parts = message["content"] as? [[String: Any]] {
+                    text = parts.compactMap { $0["text"] as? String }.joined()
+                }
+            }
+            if text.isEmpty, let fallback = obj["text"] as? String { text = fallback }
+        }
+        return AgentASREvent(
+            text: text.trimmingCharacters(in: .whitespacesAndNewlines),
+            isFinal: true,
+            elapsedMs: elapsed
+        )
+    }
+
+    private static func asrHTTPError(status: Int, data: Data) -> NSError {
+        var detail = String(data: data, encoding: .utf8) ?? ""
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let error = obj["error"] as? [String: Any], let message = error["message"] as? String {
+                detail = message
+            } else if let message = obj["message"] as? String {
+                detail = message
+            }
+        }
+        return NSError(
+            domain: "MiniSkydive",
+            code: status,
+            userInfo: [NSLocalizedDescriptionKey: "ASR HTTP \(status): \(String(detail.prefix(200)))"]
+        )
     }
 
     private static func transcribeWS(pcm: Data, rate: Int, cfg: ASRConfig, t0: Double) async throws -> AgentASREvent {
